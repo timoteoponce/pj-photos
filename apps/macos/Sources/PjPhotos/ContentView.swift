@@ -22,6 +22,7 @@ struct ContentView: View {
             switch selection ?? .library {
             case .library: LibraryView()
             case .duplicates: DuplicatesView()
+            case .cleanup: CleanupView()
             case .history: HistoryView()
             }
         }
@@ -46,7 +47,11 @@ struct ContentView: View {
     }
 
     private func badge(for item: SidebarItem) -> Int {
-        item == .duplicates ? model.groups.count : 0
+        switch item {
+        case .duplicates: model.groups.count
+        case .cleanup: model.cleanupItems.count
+        default: 0
+        }
     }
 }
 

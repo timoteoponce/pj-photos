@@ -10,15 +10,19 @@ struct PjPhotosApp: App {
         WindowGroup("PJ Photos") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 980, minHeight: 620)
+                .frame(minWidth: 860, minHeight: 560)
                 .task { await model.start() }
         }
+        .defaultSize(width: 1280, height: 820)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandMenu("Library") {
                 Button("Scan Library") { model.startScan() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(model.operation != nil)
                 Button("Retry Failed Files") { model.startScan(retryErrors: true) }
+                    .disabled(model.operation != nil)
+                Button("Re-check Photo Quality") { model.analyzeQuality() }
                     .disabled(model.operation != nil)
                 Divider()
                 Button("Stop") { model.cancel() }

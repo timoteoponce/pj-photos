@@ -4,6 +4,7 @@ use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use pj_photos_core::actions;
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::scan::{ScanOptions, Scanner};
+use pj_photos_core::quality::{self, JunkKind, Suggestion};
 use pj_photos_core::snapshot;
 use pj_photos_core::thumbs::ThumbStore;
 use pj_photos_core::{AppPaths, Config, Db, Progress};
@@ -80,7 +81,25 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
-    /// List past merge runs.
+    /// Find blurry photos and junk: QR codes, screenshots, ads/flyers/memes,
+    /// accidental black frames, tiny images. A report unless --move is given.
+    Cleanup {
+        /// Only these kinds: qr_code, screenshot, graphic, accidental, tiny, blurry.
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// List every photo, not just a few per kind.
+        #[arg(long)]
+        all: bool,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+        /// Move the matching photos to `_cleanup/<run>/` (requires --kind; dry run unless --yes). Undoable.
+        #[arg(long = "move")]
+        move_files: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List past merge and cleanup runs.
     Runs,
     /// Put back every file moved by a merge run.
     Undo { run_id: String },
@@ -171,6 +190,14 @@ fn main() -> Result<()> {
             if r.errors > 0 {
                 println!("See failures with `pj-photos status --errors`.");
             }
+            if !walk_only && !r.cancelled {
+                let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
+                let q = quality::analyze(&db, &thumbs, &cancel, &TermProgress::default())?;
+                if q.analyzed > 0 {
+                    let n = quality::suggestions(&db)?.len();
+                    println!("Quality checked for {} photos · {n} cleanup suggestions (see `pj-photos cleanup`).", q.analyzed);
+                }
+            }
             if !no_snapshot && !walk_only && !r.cancelled && (r.indexed > 0 || r.vanished > 0 || r.new > 0) {
                 match snapshot::save(&db, &paths, &config.library_root, &TermProgress::default()) {
                     Ok(s) => println!(
@@ -244,11 +271,50 @@ fn main() -> Result<()> {
                 println!("Undo with: pj-photos undo {}", r.run_id);
             }
         }
+        Cmd::Cleanup { kind, all, json, move_files, yes } => {
+            let db = Db::open(&paths.db_file())?;
+            let kinds: Vec<JunkKind> = kind
+                .iter()
+                .map(|k| JunkKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
+                .collect::<Result<_>>()?;
+            let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
+            quality::analyze(&db, &thumbs, &AtomicBool::new(false), &TermProgress::default())?;
+            let mut items = quality::suggestions(&db)?;
+            items.retain(|s| kinds.is_empty() || kinds.contains(&s.verdict.kind));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
+            print_cleanup(&items, all || move_files);
+            if move_files {
+                if kinds.is_empty() {
+                    anyhow::bail!("choose what to move with --kind (e.g. --kind qr_code,screenshot); review the rest in the app");
+                }
+                let refs: Vec<&Suggestion> = items.iter().collect();
+                let moves = quality::plan(&refs);
+                let bytes: i64 = moves.iter().map(|m| m.size).sum();
+                if !yes {
+                    println!(
+                        "Dry run: would move {} photos ({}) to {}/_cleanup/<run>/. Re-run with --yes to do it.",
+                        moves.len(), HumanBytes(bytes as u64), config.library_root.display()
+                    );
+                    return Ok(());
+                }
+                let r = actions::apply_for(&db, &config.library_root, &moves, actions::Purpose::Cleanup, &TermProgress::default())?;
+                println!("Run {}: moved {} photos ({}) to _cleanup/{}.", r.run_id, r.moved, HumanBytes(r.bytes as u64), r.run_id);
+                for (p, why) in &r.skipped {
+                    println!("  skipped {p}: {why}");
+                }
+                if r.moved > 0 {
+                    println!("Undo with: pj-photos undo {}", r.run_id);
+                }
+            }
+        }
         Cmd::Runs => {
             let db = Db::open(&paths.db_file())?;
             for r in actions::runs(&db)? {
-                let state = r.undone_at.map(|u| format!("undone {u}")).unwrap_or_default();
-                println!("{}  {} files  {}  {state}", r.id, r.moved, HumanBytes(r.bytes as u64));
+                let state = r.undone_at.map(|u| format!("undone {u}")).unwrap_or_else(|| format!("in {}", r.folder));
+                println!("{}  {:<10} {} files  {}  {state}", r.id, r.purpose.as_str(), r.moved, HumanBytes(r.bytes as u64));
             }
         }
         Cmd::Undo { run_id } => {
@@ -321,6 +387,27 @@ fn print_dupes(groups: &[Group], analysed: usize, all: bool) {
     }
     if groups.is_empty() {
         println!("No duplicates found.");
+    }
+}
+
+fn print_cleanup(items: &[Suggestion], all: bool) {
+    if items.is_empty() {
+        println!("No cleanup suggestions.");
+        return;
+    }
+    for kind in JunkKind::ALL {
+        let of: Vec<&Suggestion> = items.iter().filter(|s| s.verdict.kind == kind).collect();
+        if of.is_empty() {
+            continue;
+        }
+        let bytes: i64 = of.iter().map(|s| s.size).sum();
+        println!("{:<11} {:>5} photos  {}", kind.as_str(), of.len(), HumanBytes(bytes as u64));
+        for s in of.iter().take(if all { usize::MAX } else { 5 }) {
+            println!("    {}  — {}", s.rel_path, s.verdict.reason);
+        }
+        if !all && of.len() > 5 {
+            println!("    … {} more (--all to list)", of.len() - 5);
+        }
     }
 }
 

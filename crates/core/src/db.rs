@@ -74,6 +74,24 @@ const MIGRATIONS: &[&str] = &[
         undone_at  TEXT
     );
     "#,
+    // v3: photo quality (blur / junk) and cleanup runs
+    r#"
+    CREATE TABLE photo_quality (
+        photo_id    INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+        hash        TEXT NOT NULL,                       -- content measured (re-measure if it changes)
+        version     INTEGER NOT NULL,                    -- quality::ANALYSIS_VERSION
+        metrics     TEXT NOT NULL,                       -- JSON quality::Metrics
+        analyzed_at TEXT NOT NULL
+    );
+
+    CREATE TABLE junk_ignores (
+        hash       TEXT PRIMARY KEY,                     -- "keep this one": never suggest again
+        created_at TEXT NOT NULL
+    );
+
+    ALTER TABLE dupe_runs ADD COLUMN dir TEXT NOT NULL DEFAULT '_duplicates';
+    ALTER TABLE dupe_runs ADD COLUMN purpose TEXT NOT NULL DEFAULT 'duplicates';
+    "#,
 ];
 
 pub struct Db {

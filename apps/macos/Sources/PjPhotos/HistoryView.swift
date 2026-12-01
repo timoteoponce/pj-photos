@@ -8,24 +8,24 @@ struct HistoryView: View {
     var body: some View {
         Group {
             if model.runs.isEmpty {
-                ContentUnavailableView("No merges yet", systemImage: "clock",
-                                       description: Text("Merged duplicates are moved to the _duplicates folder and listed here, so each merge can be undone."))
+                ContentUnavailableView("Nothing moved yet", systemImage: "clock",
+                                       description: Text("Merged duplicates (moved to _duplicates) and cleaned-up photos (moved to _cleanup) are listed here, so each run can be undone."))
             } else {
                 List(model.runs) { run in
                     RunRow(run: run, busy: model.operation != nil) { pendingUndo = run }
                 }
             }
         }
-        .navigationTitle("Merge History")
+        .navigationTitle("History")
         .task { await model.loadRuns() }
         .confirmationDialog(
-            "Undo merge \(pendingUndo?.id ?? "")?",
+            "Undo \(pendingUndo?.isCleanup == true ? "cleanup" : "merge") \(pendingUndo?.id ?? "")?",
             isPresented: Binding(get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } }),
             presenting: pendingUndo
         ) { run in
             Button("Put \(run.moved) files back") { model.undo(run) }
         } message: { run in
-            Text("Every file from this merge moves back from _duplicates/\(run.id) to where it was.")
+            Text("Every file from this run moves back from \(run.folder) to where it was.")
         }
     }
 }
@@ -39,11 +39,11 @@ struct RunRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: run.undoneAt == nil ? "tray.full" : "arrow.uturn.backward.circle")
+            Image(systemName: run.undoneAt != nil ? "arrow.uturn.backward.circle" : (run.isCleanup ? "sparkles" : "square.on.square"))
                 .font(.title2)
                 .foregroundStyle(run.undoneAt == nil ? Color.accentColor : Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(run.id).font(.headline).monospacedDigit()
+                Text("\(run.isCleanup ? "Cleanup" : "Duplicate merge") · \(run.id)").font(.headline).monospacedDigit()
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -56,6 +56,6 @@ struct RunRow: View {
     private var subtitle: String {
         let base = "\(run.moved) files · \(Format.bytes(run.bytes))"
         if let u = run.undoneAt { return base + " · undone \(u)" }
-        return base + " · in _duplicates/\(run.id)"
+        return base + " · in \(run.folder)"
     }
 }

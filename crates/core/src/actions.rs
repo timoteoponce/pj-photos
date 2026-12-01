@@ -1,6 +1,7 @@
-//! Applying duplicate decisions: move the extra copies to
-//! `<library>/_duplicates/<run>/<original path>` and record everything so the
-//! run can be undone. Nothing is ever deleted by this module.
+//! Moving photos out of the way, undoably: extra duplicate copies go to
+//! `<library>/_duplicates/<run>/<original path>`, unwanted photos (blurry,
+//! screenshots, ads…) to `<library>/_cleanup/<run>/<original path>`. Every
+//! run is recorded so it can be undone. Nothing is ever deleted by this module.
 //!
 //! On pCloud the move is a rename inside the drive, i.e. a server-side move:
 //! no data is re-uploaded.
@@ -15,12 +16,41 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const QUARANTINE_DIR: &str = "_duplicates";
+pub const CLEANUP_DIR: &str = "_cleanup";
+/// Folders this app moves files into; never indexed, whatever the config says.
+pub const MANAGED_DIRS: [&str; 2] = [QUARANTINE_DIR, CLEANUP_DIR];
 
-/// One planned move: `photo_id` goes away, `keeper_id` stays.
+/// Why files are being moved; decides the folder and wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Duplicates,
+    Cleanup,
+}
+
+impl Purpose {
+    pub fn dir(self) -> &'static str {
+        match self {
+            Self::Duplicates => QUARANTINE_DIR,
+            Self::Cleanup => CLEANUP_DIR,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Duplicates => "duplicates",
+            Self::Cleanup => "cleanup",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        if s == "cleanup" { Self::Cleanup } else { Self::Duplicates }
+    }
+}
+
+/// One planned move: `photo_id` goes away; for duplicates, `keeper_id` stays.
 #[derive(Debug, Clone, Serialize)]
 pub struct Move {
     pub photo_id: i64,
-    pub keeper_id: i64,
+    pub keeper_id: Option<i64>,
     pub kind: String,
     pub rel_path: String,
     pub size: i64,
@@ -34,7 +64,7 @@ pub fn plan(groups: &[Group]) -> Vec<Move> {
         .flat_map(|g| {
             g.members.iter().filter(|m| m.id != g.keeper).map(move |m| Move {
                 photo_id: m.id,
-                keeper_id: g.keeper,
+                keeper_id: Some(g.keeper),
                 kind: g.kind.as_str().into(),
                 rel_path: m.rel_path.clone(),
                 size: m.size,
@@ -58,7 +88,8 @@ struct ManifestLine<'a> {
     kind: &'a str,
     from: &'a str,
     to: &'a str,
-    keeper: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keeper: Option<&'a str>,
     size: i64,
     at: String,
 }
@@ -67,19 +98,27 @@ pub fn new_run_id() -> String {
     chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string()
 }
 
+/// Move duplicate copies to `_duplicates/<run>/`.
 pub fn apply(db: &Db, root: &Path, moves: &[Move], progress: &dyn Progress) -> Result<ApplyReport> {
+    apply_for(db, root, moves, Purpose::Duplicates, progress)
+}
+
+pub fn apply_for(db: &Db, root: &Path, moves: &[Move], purpose: Purpose, progress: &dyn Progress) -> Result<ApplyReport> {
     let base = new_run_id();
     let mut run_id = base.clone();
     let mut n = 2;
     while db.conn.query_row("SELECT 1 FROM dupe_runs WHERE id=?1", [&run_id], |_| Ok(())).optional()?.is_some()
-        || root.join(QUARANTINE_DIR).join(&run_id).exists()
+        || MANAGED_DIRS.iter().any(|d| root.join(d).join(&run_id).exists())
     {
         run_id = format!("{base}-{n}");
         n += 1;
     }
-    let run_dir = root.join(QUARANTINE_DIR).join(&run_id);
+    let run_dir = root.join(purpose.dir()).join(&run_id);
     std::fs::create_dir_all(&run_dir).with_context(|| format!("creating {}", run_dir.display()))?;
-    db.conn.execute("INSERT INTO dupe_runs(id, created_at) VALUES (?1, ?2)", params![run_id, now()])?;
+    db.conn.execute(
+        "INSERT INTO dupe_runs(id, created_at, dir, purpose) VALUES (?1, ?2, ?3, ?4)",
+        params![run_id, now(), purpose.dir(), purpose.as_str()],
+    )?;
 
     // The manifest travels with the files, so the run can be understood (and
     // reversed by hand) even without this app.
@@ -89,13 +128,17 @@ pub fn apply(db: &Db, root: &Path, moves: &[Move], progress: &dyn Progress) -> R
         .open(run_dir.join("manifest.jsonl"))?;
 
     let mut report = ApplyReport { run_id: run_id.clone(), ..Default::default() };
-    progress.phase("Moving duplicates", Some(moves.len() as u64));
+    let phase = match purpose {
+        Purpose::Duplicates => "Moving duplicates",
+        Purpose::Cleanup => "Moving to cleanup",
+    };
+    progress.phase(phase, Some(moves.len() as u64));
     for m in moves {
         progress.inc(1);
-        match apply_one(db, root, &run_id, m) {
+        match apply_one(db, root, purpose.dir(), &run_id, m) {
             Ok(Some((to, keeper_path))) => {
                 let line = ManifestLine {
-                    run: &run_id, kind: &m.kind, from: &m.rel_path, to: &to, keeper: &keeper_path, size: m.size, at: now(),
+                    run: &run_id, kind: &m.kind, from: &m.rel_path, to: &to, keeper: keeper_path.as_deref(), size: m.size, at: now(),
                 };
                 writeln!(manifest, "{}", serde_json::to_string(&line)?)?;
                 report.moved += 1;
@@ -117,7 +160,7 @@ pub fn apply(db: &Db, root: &Path, moves: &[Move], progress: &dyn Progress) -> R
 }
 
 /// Returns Some((new rel path, keeper rel path)) when moved.
-fn apply_one(db: &Db, root: &Path, run_id: &str, m: &Move) -> Result<Option<(String, String)>> {
+fn apply_one(db: &Db, root: &Path, dir: &str, run_id: &str, m: &Move) -> Result<Option<(String, Option<String>)>> {
     // Re-check against the index: the plan may be stale.
     let row: Option<(String, i64, Option<String>)> = db
         .conn
@@ -131,25 +174,31 @@ fn apply_one(db: &Db, root: &Path, run_id: &str, m: &Move) -> Result<Option<(Str
     if q.is_some() {
         return Ok(None); // already moved in an earlier run
     }
-    let keeper: Option<String> = db
-        .conn
-        .query_row(
-            "SELECT rel_path FROM photos WHERE id=?1 AND missing=0 AND quarantine_run IS NULL",
-            [m.keeper_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(keeper) = keeper else { anyhow::bail!("the copy to keep is gone; leaving this one") };
-    if !root.join(&keeper).is_file() {
-        anyhow::bail!("the copy to keep ({keeper}) is not on disk; leaving this one");
-    }
+    let keeper = match m.keeper_id {
+        None => None,
+        Some(keeper_id) => {
+            let keeper: Option<String> = db
+                .conn
+                .query_row(
+                    "SELECT rel_path FROM photos WHERE id=?1 AND missing=0 AND quarantine_run IS NULL",
+                    [keeper_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(keeper) = keeper else { anyhow::bail!("the copy to keep is gone; leaving this one") };
+            if !root.join(&keeper).is_file() {
+                anyhow::bail!("the copy to keep ({keeper}) is not on disk; leaving this one");
+            }
+            Some(keeper)
+        }
+    };
 
     let src = root.join(&rel);
     let meta = std::fs::metadata(&src).with_context(|| format!("checking {}", src.display()))?;
     if meta.len() as i64 != size {
         anyhow::bail!("file changed since it was indexed; re-scan first");
     }
-    let to = format!("{QUARANTINE_DIR}/{run_id}/{rel}");
+    let to = format!("{dir}/{run_id}/{rel}");
     let dst = root.join(&to);
     if dst.exists() {
         anyhow::bail!("{} already exists", dst.display());
@@ -202,7 +251,12 @@ pub fn undo(db: &Db, root: &Path, run_id: &str, progress: &dyn Progress) -> Resu
     }
     if report.skipped.is_empty() {
         db.conn.execute("UPDATE dupe_runs SET undone_at=?2 WHERE id=?1", params![run_id, now()])?;
-        let run_dir = root.join(QUARANTINE_DIR).join(run_id);
+        let dir: String = db
+            .conn
+            .query_row("SELECT dir FROM dupe_runs WHERE id=?1", [run_id], |r| r.get(0))
+            .optional()?
+            .unwrap_or_else(|| QUARANTINE_DIR.into());
+        let run_dir = root.join(dir).join(run_id);
         let _ = std::fs::rename(run_dir.join("manifest.jsonl"), run_dir.join("manifest.undone.jsonl"));
         remove_empty_dirs(&run_dir);
     }
@@ -216,12 +270,27 @@ pub struct RunInfo {
     pub moved: i64,
     pub bytes: i64,
     pub undone_at: Option<String>,
+    pub purpose: Purpose,
+    /// Folder inside the library holding this run, e.g. `_cleanup/2026-12-01_101500`.
+    pub folder: String,
 }
 
 pub fn runs(db: &Db) -> Result<Vec<RunInfo>> {
-    let mut s = db.conn.prepare("SELECT id, created_at, moved, bytes, undone_at FROM dupe_runs ORDER BY id DESC")?;
+    let mut s = db.conn.prepare("SELECT id, created_at, moved, bytes, undone_at, purpose, dir FROM dupe_runs ORDER BY id DESC")?;
     let v = s
-        .query_map([], |r| Ok(RunInfo { id: r.get(0)?, created_at: r.get(1)?, moved: r.get(2)?, bytes: r.get(3)?, undone_at: r.get(4)? }))?
+        .query_map([], |r| {
+            let id: String = r.get(0)?;
+            let dir: String = r.get(6)?;
+            Ok(RunInfo {
+                folder: format!("{dir}/{id}"),
+                id,
+                created_at: r.get(1)?,
+                moved: r.get(2)?,
+                bytes: r.get(3)?,
+                undone_at: r.get(4)?,
+                purpose: Purpose::parse(&r.get::<_, String>(5)?),
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
 }

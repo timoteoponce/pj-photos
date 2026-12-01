@@ -15,6 +15,7 @@ pub mod index;
 pub mod media;
 pub mod metadata;
 pub mod progress;
+pub mod quality;
 pub mod scan;
 pub mod snapshot;
 pub mod thumbs;

@@ -5,13 +5,15 @@ import PjPhotosCore
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case library = "Library"
     case duplicates = "Duplicates"
-    case history = "Merge History"
+    case cleanup = "Cleanup"
+    case history = "History"
 
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .library: "photo.stack"
         case .duplicates: "square.on.square"
+        case .cleanup: "sparkles"
         case .history: "clock.arrow.circlepath"
         }
     }
@@ -60,6 +62,7 @@ final class AppModel {
     var status: LibraryStatus?
     var groups: [DuplicateGroup] = []
     var runs: [MergeRun] = []
+    var cleanupItems: [CleanupItem] = []
     var operation: OperationProgress?
     var loadingGroups = false
     /// Shown as an alert.
@@ -81,6 +84,7 @@ final class AppModel {
     func refreshAll() async {
         await refreshStatus()
         await loadGroups()
+        await loadCleanup()
         await loadRuns()
     }
 
@@ -97,6 +101,11 @@ final class AppModel {
         loadingGroups = true
         defer { loadingGroups = false }
         do { groups = try await background { try lib.duplicateGroups() } } catch { report(error) }
+    }
+
+    func loadCleanup() async {
+        guard let lib = library else { return }
+        do { cleanupItems = try await background { try lib.cleanupItems() } } catch { report(error) }
     }
 
     func loadRuns() async {
@@ -124,6 +133,7 @@ final class AppModel {
             if s.newFiles > 0 { parts.append("\(s.newFiles) new") }
             if s.errors > 0 { parts.append("\(s.errors) failed") }
             if s.vanished > 0 { parts.append("\(s.vanished) gone") }
+            if s.qualityChecked > 0 { parts.append("\(s.qualityChecked) quality-checked") }
             model.notice = (s.cancelled ? "Scan stopped — " : "Scan finished — ") + parts.joined(separator: ", ")
         }
     }
@@ -156,6 +166,42 @@ final class AppModel {
                 model.errorMessage = "Could not restore \(first.path): \(first.reason)"
             }
         }
+    }
+
+    func analyzeQuality() {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        runOperation("Checking photo quality") {
+            try lib.analyzeQuality(listener: relay)
+        } done: { model, n in
+            model.notice = n == 0 ? "Every photo was already checked" : "Checked \(n) photo\(n == 1 ? "" : "s")"
+        }
+    }
+
+    func moveToCleanup(_ ids: [Int64]) {
+        guard let lib = library, !ids.isEmpty else { return }
+        let relay = makeRelay()
+        runOperation("Moving \(ids.count) photo\(ids.count == 1 ? "" : "s") to cleanup") {
+            try lib.moveToCleanup(ids: ids, listener: relay)
+        } done: { model, r in
+            var text = "Moved \(r.moved) photo\(r.moved == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to _cleanup/\(r.runId)"
+            if !r.skipped.isEmpty { text += " · \(r.skipped.count) skipped" }
+            model.notice = text
+            if let first = r.skipped.first {
+                model.errorMessage = "Some photos were left in place:\n\(first.path): \(first.reason)"
+                    + (r.skipped.count > 1 ? "\n…and \(r.skipped.count - 1) more" : "")
+            }
+        }
+    }
+
+    func keepPhotos(_ ids: [Int64]) {
+        guard let lib = library, !ids.isEmpty else { return }
+        do {
+            try lib.keepPhotos(ids: ids)
+            let set = Set(ids)
+            cleanupItems.removeAll { set.contains($0.id) }
+            notice = "Kept \(ids.count) photo\(ids.count == 1 ? "" : "s"); they won't be suggested again"
+        } catch { report(error) }
     }
 
     func ignore(_ group: DuplicateGroup) {
@@ -261,6 +307,43 @@ extension DuplicateKind {
         case .rawJpeg: "camera.aperture"
         case .reshare: "arrowshape.turn.up.right"
         case .burst: "square.stack.3d.down.right"
+        }
+    }
+}
+
+extension CleanupKind: CaseIterable {
+    public static var allCases: [CleanupKind] { [.qrCode, .screenshot, .graphic, .accidental, .tiny, .blurry] }
+
+    var label: String {
+        switch self {
+        case .qrCode: "QR codes"
+        case .screenshot: "Screenshots"
+        case .graphic: "Ads & graphics"
+        case .accidental: "Accidental"
+        case .tiny: "Tiny images"
+        case .blurry: "Blurry"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .qrCode: "qrcode"
+        case .screenshot: "iphone"
+        case .graphic: "megaphone"
+        case .accidental: "rectangle.fill"
+        case .tiny: "square.resize.down"
+        case .blurry: "camera.metering.unknown"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .qrCode: "Payment, ticket and link QR codes."
+        case .screenshot: "Phone and computer screenshots: chats, receipts, web pages."
+        case .graphic: "Things that were designed, not photographed: ads, flyers, memes, greeting images, documents."
+        case .accidental: "Black, white or single-colour frames, such as pocket shots."
+        case .tiny: "Icons, stickers and link previews with no camera information."
+        case .blurry: "Photos where nothing is in focus. Old scanned prints can land here too, so take a look before moving."
         }
     }
 }

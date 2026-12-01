@@ -53,7 +53,7 @@ struct DuplicatesView: View {
     var body: some View {
         HSplitView {
             groupList
-                .frame(minWidth: 280, idealWidth: 330, maxWidth: 440)
+                .frame(minWidth: 230, idealWidth: 320, maxWidth: 440)
             Group {
                 if let g = selected {
                     GroupDetail(group: g, choice: choiceBinding(for: g), onMerge: { merge(g) }, onIgnore: { ignore(g) })
@@ -61,7 +61,7 @@ struct DuplicatesView: View {
                     emptyState
                 }
             }
-            .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Duplicates")
         .toolbar {
@@ -180,7 +180,7 @@ struct GroupDetail: View {
         VStack(spacing: 0) {
             header
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240, maximum: 420), spacing: 16)], spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 420), spacing: 16)], spacing: 16) {
                     ForEach(group.members, id: \.id) { m in
                         MemberCard(
                             member: m,
@@ -225,6 +225,9 @@ struct GroupDetail: View {
             Spacer()
             Text(choice.remove.isEmpty ? "Nothing selected to move" : "\(choice.remove.count) to _duplicates · keeping 1")
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(-1)
             Button(action: onMerge) {
                 Text("Merge").frame(minWidth: 80)
             }

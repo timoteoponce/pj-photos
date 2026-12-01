@@ -58,7 +58,9 @@ impl Config {
     }
 
     pub fn is_excluded(&self, dir_name: &str) -> bool {
-        dir_name.starts_with('.') || self.exclude_dirs.iter().any(|d| d == dir_name)
+        dir_name.starts_with('.')
+            || crate::actions::MANAGED_DIRS.contains(&dir_name)
+            || self.exclude_dirs.iter().any(|d| d == dir_name)
     }
 }
 

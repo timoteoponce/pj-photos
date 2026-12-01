@@ -7,6 +7,7 @@
 
 use pj_photos_core::actions;
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
+use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::thumbs::ThumbStore;
 use pj_photos_core::{snapshot, AppPaths, Config, Db, Progress};
@@ -138,6 +139,8 @@ pub struct ScanSummary {
     pub errors: u64,
     pub cancelled: bool,
     pub snapshot_saved: bool,
+    /// Photos whose quality was checked after indexing.
+    pub quality_checked: u64,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +220,52 @@ pub struct MergeRun {
     pub moved: i64,
     pub bytes: i64,
     pub undone_at: Option<String>,
+    /// True for cleanup runs (`_cleanup/`), false for duplicate merges (`_duplicates/`).
+    pub is_cleanup: bool,
+    /// Folder inside the library, e.g. `_cleanup/2026-12-01_101500`.
+    pub folder: String,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CleanupKind {
+    QrCode,
+    Screenshot,
+    Graphic,
+    Accidental,
+    Tiny,
+    Blurry,
+}
+
+impl From<JunkKind> for CleanupKind {
+    fn from(k: JunkKind) -> Self {
+        match k {
+            JunkKind::QrCode => Self::QrCode,
+            JunkKind::Screenshot => Self::Screenshot,
+            JunkKind::Graphic => Self::Graphic,
+            JunkKind::Accidental => Self::Accidental,
+            JunkKind::Tiny => Self::Tiny,
+            JunkKind::Blurry => Self::Blurry,
+        }
+    }
+}
+
+/// A photo suggested for removal.
+#[derive(uniffi::Record, Clone)]
+pub struct CleanupItem {
+    pub id: i64,
+    pub category: CleanupKind,
+    pub reason: String,
+    /// 0..1; items are sorted most obvious first within a category.
+    pub confidence: f64,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub thumb_path: Option<String>,
+    pub kind: String,
+    pub size: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub taken_at: Option<String>,
+    pub camera: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -331,8 +380,12 @@ impl Library {
         let db = self.db()?;
         let scanner = Scanner { db: &db, config: &cfg, thumbs: self.thumbs(), cancel: self.cancel.clone() };
         let r = scanner.run(&ScanOptions { retry_errors, ..Default::default() }, &bridge)?;
+        let mut quality_checked = 0;
+        if !r.cancelled {
+            quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, &bridge)?.analyzed;
+        }
         let mut snapshot_saved = false;
-        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0) {
+        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0) {
             match snapshot::save(&db, &self.paths, &cfg.library_root, &bridge) {
                 Ok(_) => snapshot_saved = true,
                 Err(e) => bridge.message(&format!("Could not save the index copy: {e:#}")),
@@ -340,7 +393,7 @@ impl Library {
         }
         Ok(ScanSummary {
             seen: r.seen, new_files: r.new, changed: r.changed, vanished: r.vanished, indexed: r.indexed,
-            errors: r.errors, cancelled: r.cancelled, snapshot_saved,
+            errors: r.errors, cancelled: r.cancelled, snapshot_saved, quality_checked,
         })
     }
 
@@ -400,7 +453,7 @@ impl Library {
             for m in g.members.iter().filter(|m| d.remove_ids.contains(&m.id)) {
                 moves.push(actions::Move {
                     photo_id: m.id,
-                    keeper_id: d.keeper_id,
+                    keeper_id: Some(d.keeper_id),
                     kind: g.kind.as_str().into(),
                     rel_path: m.rel_path.clone(),
                     size: m.size,
@@ -425,7 +478,15 @@ impl Library {
     pub fn merge_runs(&self) -> R<Vec<MergeRun>> {
         Ok(actions::runs(&self.db()?)?
             .into_iter()
-            .map(|r| MergeRun { id: r.id, created_at: r.created_at, moved: r.moved, bytes: r.bytes, undone_at: r.undone_at })
+            .map(|r| MergeRun {
+                is_cleanup: r.purpose == actions::Purpose::Cleanup,
+                folder: r.folder,
+                id: r.id,
+                created_at: r.created_at,
+                moved: r.moved,
+                bytes: r.bytes,
+                undone_at: r.undone_at,
+            })
             .collect())
     }
 
@@ -436,5 +497,68 @@ impl Library {
             restored: r.restored,
             skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
         })
+    }
+
+    /// Check quality of photos not checked yet (normally done by `scan`).
+    pub fn analyze_quality(&self, listener: Arc<dyn ProgressListener>) -> R<u64> {
+        let _busy = self.exclusive()?;
+        let db = self.db()?;
+        Ok(quality::analyze(&db, &self.thumbs(), &self.cancel, &Bridge::new(listener))?.analyzed)
+    }
+
+    /// Photos suggested for cleanup (blurry, QR codes, screenshots, ads…).
+    pub fn cleanup_items(&self) -> R<Vec<CleanupItem>> {
+        let db = self.db()?;
+        let root = self.cfg().library_root;
+        let thumbs = self.thumbs();
+        Ok(quality::suggestions(&db)?
+            .into_iter()
+            .map(|s| CleanupItem {
+                id: s.id,
+                category: s.verdict.kind.into(),
+                reason: s.verdict.reason,
+                confidence: s.verdict.confidence,
+                abs_path: root.join(&s.rel_path).to_string_lossy().into(),
+                thumb_path: thumbs.exists(&s.hash).then(|| thumbs.path_for(&s.hash).to_string_lossy().into()),
+                rel_path: s.rel_path,
+                kind: s.kind,
+                size: s.size,
+                width: s.width,
+                height: s.height,
+                taken_at: s.taken_at,
+                camera: s.camera,
+            })
+            .collect())
+    }
+
+    /// Move these suggested photos to `_cleanup/<run>/` (one undo step).
+    pub fn move_to_cleanup(&self, ids: Vec<i64>, listener: Arc<dyn ProgressListener>) -> R<MergeResult> {
+        let _busy = self.exclusive()?;
+        let db = self.db()?;
+        let wanted: HashSet<i64> = ids.into_iter().collect();
+        let all = quality::suggestions(&db)?;
+        let chosen: Vec<&quality::Suggestion> = all.iter().filter(|s| wanted.contains(&s.id)).collect();
+        if chosen.len() != wanted.len() {
+            return Err(PjError::Failed { message: "some photos are no longer suggested; refresh and try again".into() });
+        }
+        let r = actions::apply_for(
+            &db, &self.cfg().library_root, &quality::plan(&chosen), actions::Purpose::Cleanup, &Bridge::new(listener),
+        )?;
+        Ok(MergeResult {
+            run_id: r.run_id,
+            moved: r.moved,
+            bytes: r.bytes,
+            skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
+    }
+
+    /// "Keep these": never suggest them for cleanup again.
+    pub fn keep_photos(&self, ids: Vec<i64>) -> R<()> {
+        let db = self.db()?;
+        let wanted: HashSet<i64> = ids.into_iter().collect();
+        let hashes: Vec<String> =
+            quality::suggestions(&db)?.into_iter().filter(|s| wanted.contains(&s.id)).map(|s| s.hash).collect();
+        quality::keep(&db, &hashes)?;
+        Ok(())
     }
 }

@@ -5,7 +5,7 @@ Personal photo library manager for a folder-based library, such as a pCloud fold
 Architecture (similar to Ghostty): one portable Rust core plus a native UI per platform.
 
 ```
-crates/core   all logic: scan, index, duplicates, merge/undo, snapshot   (macOS · Linux · Windows)
+crates/core   all logic: scan, index, duplicates, cleanup, merge/undo, snapshot   (macOS · Linux · Windows)
 crates/cli    `pj-photos` command line
 crates/ffi    UniFFI bridge → generated Swift bindings
 apps/macos    SwiftUI app (Swift Package, no Xcode project needed)
@@ -56,8 +56,12 @@ pj-photos status [--errors]              # counts, date sources, recent jobs, fa
 pj-photos dupes [--kind reshare] [--all]  # duplicate report (read-only)
 pj-photos merge                          # dry run: what would move
 pj-photos merge --yes                    # move extra copies to _duplicates/<run>/
-pj-photos runs                           # past merges
-pj-photos undo <run-id>                  # put a merge back
+pj-photos cleanup [--kind blurry] [--all]                # blurry photos & junk report (read-only)
+pj-photos cleanup --kind qr_code,screenshot --move       # dry run
+pj-photos cleanup --kind qr_code,screenshot --move --yes # move them to _cleanup/<run>/
+
+pj-photos runs                           # past merges and cleanups
+pj-photos undo <run-id>                  # put a merge or cleanup back
 
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
 ```
@@ -73,6 +77,25 @@ pj-photos snapshot | restore             # index copy on the library drive (.pj-
 
 Merging never deletes anything. Files move to `_duplicates/<run>/<original path>` along with a
 `manifest.jsonl`, so a run can be undone even by hand. On pCloud the move is a server-side rename.
+
+## Cleanup: blurry photos and junk
+
+After indexing, every photo's thumbnail is measured: focus, flat backgrounds, the dominant colour,
+white "page" area, and QR codes. This reads only local thumbnails, so it takes minutes, not hours.
+The rules run when suggestions are listed, so thresholds can change without measuring again.
+
+| Kind | What it catches |
+|---|---|
+| qr_code | payment, ticket and link QR codes |
+| screenshot | named `Screenshot…`, or phone-screen shaped with text on flat backgrounds |
+| graphic | ads, flyers, memes, greeting images, chats, tables, documents (designed, not photographed: one dominant flat colour plus sharp text edges, no camera EXIF) |
+| accidental | black, white or single-colour frames (pocket shots) |
+| tiny | under 400 px with no camera EXIF (stickers, icons, link previews) |
+| blurry | nothing in the frame is sharp (deliberately strict: soft scans of old prints score just above) |
+
+Everything is a suggestion. In the app's **Cleanup** view you select photos and either **Keep** them
+(never suggested again; remembered by content hash) or **Move to Cleanup** (`_cleanup/<run>/`, with a
+manifest, undoable from **History**). Nothing is deleted.
 
 ## Index copy on the drive
 

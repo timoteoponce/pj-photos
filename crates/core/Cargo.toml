@@ -16,6 +16,7 @@ image_hasher = "3"
 kamadak-exif = "0.6"
 rayon = "1"
 regex = "1"
+rqrr = { version = "0.11", default-features = false }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,4 +24,5 @@ toml = "0.9"
 walkdir = "2"
 
 [dev-dependencies]
+qrcode = { version = "0.14", default-features = false }
 tempfile = "3"

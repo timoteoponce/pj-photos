@@ -3,6 +3,11 @@ rust = { version = "1.91", components = "clippy,rustfmt" }
 node = "24"
 pnpm = "10"
 
+[env]
+# Match the macOS app's minimum so C code (blake3) linked into it isn't built
+# for a newer macOS. Ignored on Linux/Windows.
+MACOSX_DEPLOYMENT_TARGET = "14.0"
+
 [tasks.build]
 run = "cargo build --release -p pj-photos-cli"
 
