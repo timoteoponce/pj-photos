@@ -25,5 +25,19 @@ cargo clean
 """
 
 [tasks.clean]
-description = "Remove Rust build artifacts (target/)"
-run = "cargo clean"
+description = "Remove build artifacts (Rust target/, SwiftPM .build/, app bundle)"
+run = "cargo clean && rm -rf apps/macos/.build apps/macos/build apps/macos/lib"
+
+[tasks.ffi]
+description = "Build the Rust core for Swift and regenerate bindings"
+run = "scripts/build-ffi.sh release"
+
+[tasks.mac]
+description = "Build the macOS app bundle (apps/macos/build/PJ Photos.app)"
+depends = ["ffi"]
+run = "scripts/bundle-macos.sh release"
+
+[tasks.mac-run]
+description = "Build and launch the macOS app"
+depends = ["mac"]
+run = "open 'apps/macos/build/PJ Photos.app'"

@@ -1,8 +1,16 @@
 # pj-photos
 
-Personal photo library manager for a folder-based library (here: the pCloud Drive
-folder `~/pCloud Drive/My Pictures`). Rust core + CLI now; the Tauri desktop app is next.
-Runs on macOS, Linux and Windows.
+Personal photo library manager for a folder-based library, such as a pCloud folder.
+
+Architecture (similar to Ghostty): one portable Rust core plus a native UI per platform.
+
+```
+crates/core   all logic: scan, index, duplicates, merge/undo, snapshot   (macOS · Linux · Windows)
+crates/cli    `pj-photos` command line
+crates/ffi    UniFFI bridge → generated Swift bindings
+apps/macos    SwiftUI app (Swift Package, no Xcode project needed)
+              Linux (GTK4 via gtk-rs) and Windows UIs: later, on the same core
+```
 
 The files in the library are the source of truth. pj-photos keeps its index and
 thumbnails in a local app-data folder and never writes a database to the library.
@@ -11,9 +19,26 @@ thumbnails in a local app-data folder and never writes a database to the library
 
 ```sh
 mise install          # rust, node, pnpm (pinned in mise.toml)
-mise run build        # → target/release/pj-photos
 mise run test
+mise run install      # CLI → ~/.local/bin/pj-photos, then frees target/
+mise run mac-run      # build the Rust core + Swift bindings + "PJ Photos.app", then launch it
+mise run clean        # remove all build output (Rust target/, SwiftPM .build/, app bundle)
 ```
+
+The macOS app needs Swift 6 with the macOS 14+ SDK. The Command Line Tools are enough; Xcode is
+optional and useful for debugging and previews. `-startSection duplicates` opens a section directly,
+and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
+
+### macOS app
+
+- **Library:** where the library is (and whether it's reachable), indexing progress, what's left to
+  index, files that failed, and Scan / Retry / Stop with a live progress bar.
+- **Duplicates:** groups filtered by kind, side-by-side cards with thumbnails, the suggested copy to
+  keep, "Keep This" / "Move" per file, Quick Look (double-click), and Show in Finder.
+  ⌘↩ merges the current group and moves on to the next one. "Not Duplicates" hides a group for good.
+  "Merge All Safe…" handles every exact copy, RAW+JPEG pair and re-share at once; bursts always
+  need your review.
+- **Merge History:** every merge, with Undo.
 
 ## Usage
 
