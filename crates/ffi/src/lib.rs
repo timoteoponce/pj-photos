@@ -1,0 +1,440 @@
+//! The boundary between pj-photos-core and native UIs.
+//!
+//! Small, UI-shaped API: plain records, one `Library` object, callbacks for
+//! progress. Every call opens its own SQLite connection (cheap; WAL mode), so
+//! the object is freely shareable across threads. Long calls (`scan`, `merge`)
+//! are blocking: the UI runs them off the main thread.
+
+use pj_photos_core::actions;
+use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
+use pj_photos_core::scan::{ScanOptions, Scanner};
+use pj_photos_core::thumbs::ThumbStore;
+use pj_photos_core::{snapshot, AppPaths, Config, Db, Progress};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum PjError {
+    #[error("{message}")]
+    Failed { message: String },
+    #[error("the library folder is not available: {message}")]
+    LibraryUnavailable { message: String },
+}
+
+impl From<anyhow::Error> for PjError {
+    fn from(e: anyhow::Error) -> Self {
+        let message = format!("{e:#}");
+        if message.contains("not available") || message.contains("became unavailable") || message.contains("disappeared") {
+            PjError::LibraryUnavailable { message }
+        } else {
+            PjError::Failed { message }
+        }
+    }
+}
+
+type R<T> = Result<T, PjError>;
+
+// ---------- progress ----------
+
+/// Implemented in Swift. Called from a background thread.
+#[uniffi::export(with_foreign)]
+pub trait ProgressListener: Send + Sync {
+    fn on_phase(&self, name: String, total: Option<u64>);
+    fn on_progress(&self, done: u64);
+    fn on_message(&self, message: String);
+}
+
+/// Adapts the foreign listener to core's `Progress`, coalescing per-file
+/// increments so we don't cross the FFI boundary 40k times.
+struct Bridge {
+    listener: Arc<dyn ProgressListener>,
+    done: Mutex<(u64, std::time::Instant)>,
+}
+
+impl Bridge {
+    fn new(listener: Arc<dyn ProgressListener>) -> Self {
+        Self { listener, done: Mutex::new((0, std::time::Instant::now())) }
+    }
+}
+
+impl Progress for Bridge {
+    fn phase(&self, name: &str, total: Option<u64>) {
+        *self.done.lock().unwrap() = (0, std::time::Instant::now());
+        self.listener.on_phase(name.to_string(), total);
+    }
+    fn inc(&self, n: u64) {
+        let mut d = self.done.lock().unwrap();
+        d.0 += n;
+        if d.1.elapsed().as_millis() >= 100 {
+            d.1 = std::time::Instant::now();
+            let v = d.0;
+            drop(d);
+            self.listener.on_progress(v);
+        }
+    }
+    fn message(&self, msg: &str) {
+        self.listener.on_message(msg.to_string());
+    }
+    fn finish(&self) {
+        let v = self.done.lock().unwrap().0;
+        self.listener.on_progress(v);
+    }
+}
+
+// ---------- records ----------
+
+#[derive(uniffi::Record)]
+pub struct LibraryConfig {
+    pub library_root: String,
+    pub data_dir: String,
+    pub read_threads: u32,
+    pub library_available: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct CountEntry {
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct LibraryStatus {
+    pub total: i64,
+    pub indexed: i64,
+    pub pending: i64,
+    pub errors: i64,
+    pub missing: i64,
+    pub bytes: i64,
+    pub with_gps: i64,
+    pub by_kind: Vec<CountEntry>,
+    pub by_date_source: Vec<CountEntry>,
+    pub last_job: Option<JobInfo>,
+}
+
+#[derive(uniffi::Record)]
+pub struct JobInfo {
+    pub id: i64,
+    pub kind: String,
+    pub state: String,
+    pub done: i64,
+    pub total: i64,
+    pub errors: i64,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct ScanSummary {
+    pub seen: u64,
+    pub new_files: u64,
+    pub changed: u64,
+    pub vanished: u64,
+    pub indexed: u64,
+    pub errors: u64,
+    pub cancelled: bool,
+    pub snapshot_saved: bool,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq)]
+pub enum DuplicateKind {
+    Exact,
+    RawJpeg,
+    Reshare,
+    Burst,
+}
+
+impl From<DupKind> for DuplicateKind {
+    fn from(k: DupKind) -> Self {
+        match k {
+            DupKind::Exact => Self::Exact,
+            DupKind::RawJpeg => Self::RawJpeg,
+            DupKind::Reshare => Self::Reshare,
+            DupKind::Burst => Self::Burst,
+        }
+    }
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct DuplicateMember {
+    pub id: i64,
+    pub rel_path: String,
+    pub abs_path: String,
+    /// Local thumbnail file, if one was generated.
+    pub thumb_path: Option<String>,
+    pub kind: String,
+    pub size: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub taken_at: Option<String>,
+    pub camera: Option<String>,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct DuplicateGroup {
+    pub key: String,
+    pub kind: DuplicateKind,
+    pub reason: String,
+    pub suggested_keeper: i64,
+    /// Members, suggested keeper first.
+    pub members: Vec<DuplicateMember>,
+    /// Safe to merge without looking (everything except bursts).
+    pub auto_applicable: bool,
+    pub extra_bytes: i64,
+}
+
+/// What the user decided for one group.
+#[derive(uniffi::Record)]
+pub struct MergeDecision {
+    pub group_key: String,
+    pub keeper_id: i64,
+    /// Members to move to `_duplicates/`. Members not listed stay put.
+    pub remove_ids: Vec<i64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SkippedFile {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct MergeResult {
+    pub run_id: String,
+    pub moved: u64,
+    pub bytes: i64,
+    pub skipped: Vec<SkippedFile>,
+}
+
+#[derive(uniffi::Record)]
+pub struct MergeRun {
+    pub id: String,
+    pub created_at: String,
+    pub moved: i64,
+    pub bytes: i64,
+    pub undone_at: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct UndoResult {
+    pub restored: u64,
+    pub skipped: Vec<SkippedFile>,
+}
+
+// ---------- the library ----------
+
+#[derive(uniffi::Object)]
+pub struct Library {
+    paths: AppPaths,
+    config: Mutex<Config>,
+    cancel: Arc<AtomicBool>,
+    busy: AtomicBool,
+}
+
+impl Library {
+    fn db(&self) -> R<Db> {
+        Ok(Db::open(&self.paths.db_file())?)
+    }
+    fn cfg(&self) -> Config {
+        self.config.lock().unwrap().clone()
+    }
+    fn thumbs(&self) -> ThumbStore {
+        ThumbStore::new(self.paths.thumbs_dir(), self.cfg().thumb_size)
+    }
+    /// One long-running operation at a time (scan/merge/undo).
+    fn exclusive(&self) -> R<BusyGuard<'_>> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(PjError::Failed { message: "another operation is already running".into() });
+        }
+        self.cancel.store(false, Ordering::SeqCst);
+        Ok(BusyGuard(&self.busy))
+    }
+    fn current_groups(&self, db: &Db) -> R<Vec<Group>> {
+        let photos = db.photos_for_dupes()?;
+        let ignored = db.ignored_dupe_keys()?;
+        let thumbs = self.thumbs();
+        let mut groups = dupes::find_groups(&photos, &DupeOptions::default(), Some(&thumbs));
+        groups.retain(|g| !ignored.contains(&g.key));
+        Ok(groups)
+    }
+}
+
+struct BusyGuard<'a>(&'a AtomicBool);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+#[uniffi::export]
+impl Library {
+    /// `data_dir`: override for the index location (tests, experiments).
+    #[uniffi::constructor]
+    pub fn open(data_dir: Option<String>) -> R<Arc<Self>> {
+        let paths = AppPaths::resolve(data_dir.as_deref().map(std::path::Path::new))?;
+        let config = Config::load(&paths)?;
+        // Create/migrate the index up front so errors surface at launch.
+        Db::open(&paths.db_file())?;
+        Ok(Arc::new(Self {
+            paths,
+            config: Mutex::new(config),
+            cancel: Arc::new(AtomicBool::new(false)),
+            busy: AtomicBool::new(false),
+        }))
+    }
+
+    pub fn config(&self) -> LibraryConfig {
+        let c = self.cfg();
+        LibraryConfig {
+            library_available: pj_photos_core::scan::library_available(&c.library_root),
+            library_root: c.library_root.to_string_lossy().into(),
+            data_dir: self.paths.data_dir.to_string_lossy().into(),
+            read_threads: c.read_threads as u32,
+        }
+    }
+
+    pub fn set_library_root(&self, path: String) -> R<()> {
+        let mut c = self.config.lock().unwrap();
+        c.library_root = PathBuf::from(path);
+        c.save(&self.paths)?;
+        Ok(())
+    }
+
+    pub fn status(&self) -> R<LibraryStatus> {
+        let db = self.db()?;
+        let s = db.stats()?;
+        let pairs = |v: Vec<(String, i64)>| v.into_iter().map(|(label, count)| CountEntry { label, count }).collect();
+        let last_job = db.jobs(1)?.into_iter().next().map(|j| JobInfo {
+            id: j.id, kind: j.kind, state: j.state, done: j.done, total: j.total, errors: j.errors,
+            started_at: j.started_at, finished_at: j.finished_at, message: j.message,
+        });
+        Ok(LibraryStatus {
+            total: s.total, indexed: s.indexed, pending: s.pending, errors: s.errors, missing: s.missing,
+            bytes: s.bytes, with_gps: s.with_gps, by_kind: pairs(s.by_kind), by_date_source: pairs(s.by_date_source),
+            last_job,
+        })
+    }
+
+    /// Index new/changed files, then save the index copy to the library drive.
+    /// Blocking; call from a background task. Stop with `cancel()`.
+    pub fn scan(&self, retry_errors: bool, listener: Arc<dyn ProgressListener>) -> R<ScanSummary> {
+        let _busy = self.exclusive()?;
+        let cfg = self.cfg();
+        let bridge = Bridge::new(listener);
+        if snapshot::can_restore(&self.paths, &cfg.library_root) {
+            snapshot::restore(&self.paths, &cfg.library_root, &bridge)?;
+        }
+        let db = self.db()?;
+        let scanner = Scanner { db: &db, config: &cfg, thumbs: self.thumbs(), cancel: self.cancel.clone() };
+        let r = scanner.run(&ScanOptions { retry_errors, ..Default::default() }, &bridge)?;
+        let mut snapshot_saved = false;
+        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0) {
+            match snapshot::save(&db, &self.paths, &cfg.library_root, &bridge) {
+                Ok(_) => snapshot_saved = true,
+                Err(e) => bridge.message(&format!("Could not save the index copy: {e:#}")),
+            }
+        }
+        Ok(ScanSummary {
+            seen: r.seen, new_files: r.new, changed: r.changed, vanished: r.vanished, indexed: r.indexed,
+            errors: r.errors, cancelled: r.cancelled, snapshot_saved,
+        })
+    }
+
+    /// Ask the running operation to stop soon (work done so far is kept).
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn duplicate_groups(&self) -> R<Vec<DuplicateGroup>> {
+        let db = self.db()?;
+        let root = self.cfg().library_root;
+        let thumbs = self.thumbs();
+        Ok(self
+            .current_groups(&db)?
+            .into_iter()
+            .map(|g| DuplicateGroup {
+                key: g.key.clone(),
+                kind: g.kind.into(),
+                reason: g.reason.clone(),
+                suggested_keeper: g.keeper,
+                auto_applicable: g.kind.auto_applicable(),
+                extra_bytes: g.extra_bytes(),
+                members: g
+                    .members
+                    .iter()
+                    .map(|m| DuplicateMember {
+                        id: m.id,
+                        abs_path: root.join(&m.rel_path).to_string_lossy().into(),
+                        thumb_path: thumbs.exists(&m.hash).then(|| thumbs.path_for(&m.hash).to_string_lossy().into()),
+                        rel_path: m.rel_path.clone(),
+                        kind: m.kind.clone(),
+                        size: m.size,
+                        width: m.width,
+                        height: m.height,
+                        taken_at: m.taken_at.clone(),
+                        camera: m.camera_model.clone().or_else(|| m.camera_make.clone()),
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// Apply the user's decisions in one run (one undo step).
+    pub fn merge(&self, decisions: Vec<MergeDecision>, listener: Arc<dyn ProgressListener>) -> R<MergeResult> {
+        let _busy = self.exclusive()?;
+        let db = self.db()?;
+        let groups = self.current_groups(&db)?;
+        let mut moves = Vec::new();
+        for d in &decisions {
+            let Some(g) = groups.iter().find(|g| g.key == d.group_key) else {
+                return Err(PjError::Failed { message: "a duplicate group changed since it was shown; refresh and try again".into() });
+            };
+            let ids: HashSet<i64> = g.members.iter().map(|m| m.id).collect();
+            if !ids.contains(&d.keeper_id) || d.remove_ids.contains(&d.keeper_id) || !d.remove_ids.iter().all(|i| ids.contains(i)) {
+                return Err(PjError::Failed { message: format!("invalid selection for group {}", d.group_key) });
+            }
+            for m in g.members.iter().filter(|m| d.remove_ids.contains(&m.id)) {
+                moves.push(actions::Move {
+                    photo_id: m.id,
+                    keeper_id: d.keeper_id,
+                    kind: g.kind.as_str().into(),
+                    rel_path: m.rel_path.clone(),
+                    size: m.size,
+                });
+            }
+        }
+        let r = actions::apply(&db, &self.cfg().library_root, &moves, &Bridge::new(listener))?;
+        Ok(MergeResult {
+            run_id: r.run_id,
+            moved: r.moved,
+            bytes: r.bytes,
+            skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
+    }
+
+    /// "These are not duplicates": hide the group from now on.
+    pub fn ignore_group(&self, key: String) -> R<()> {
+        self.db()?.ignore_dupe(&key)?;
+        Ok(())
+    }
+
+    pub fn merge_runs(&self) -> R<Vec<MergeRun>> {
+        Ok(actions::runs(&self.db()?)?
+            .into_iter()
+            .map(|r| MergeRun { id: r.id, created_at: r.created_at, moved: r.moved, bytes: r.bytes, undone_at: r.undone_at })
+            .collect())
+    }
+
+    pub fn undo_merge(&self, run_id: String, listener: Arc<dyn ProgressListener>) -> R<UndoResult> {
+        let _busy = self.exclusive()?;
+        let r = actions::undo(&self.db()?, &self.cfg().library_root, &run_id, &Bridge::new(listener))?;
+        Ok(UndoResult {
+            restored: r.restored,
+            skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
+    }
+}

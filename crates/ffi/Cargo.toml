@@ -1,0 +1,20 @@
+[package]
+name = "pj-photos-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Foreign-language bindings (Swift via UniFFI) for pj-photos-core"
+
+[lib]
+name = "pj_photos_ffi"
+crate-type = ["staticlib", "cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+pj-photos-core = { path = "../core" }
+anyhow = "1"
+thiserror = "2"
+uniffi = { version = "0.29", features = ["cli"] }
