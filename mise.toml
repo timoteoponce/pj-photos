@@ -1,5 +1,5 @@
 [tools]
-rust = "1.91"
+rust = { version = "1.91", components = "clippy,rustfmt" }
 node = "24"
 pnpm = "10"
 
