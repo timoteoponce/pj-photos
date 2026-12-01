@@ -22,6 +22,7 @@ mise install          # rust, node, pnpm (pinned in mise.toml)
 mise run test
 mise run install      # CLI → ~/.local/bin/pj-photos, then frees target/
 mise run mac-run      # build the Rust core + Swift bindings + "PJ Photos.app", then launch it
+mise run mac-install  # build, copy to ~/Applications, then free all build output
 mise run clean        # remove all build output (Rust target/, SwiftPM .build/, app bundle)
 ```
 

@@ -37,6 +37,17 @@ description = "Build the macOS app bundle (apps/macos/build/PJ Photos.app)"
 depends = ["ffi"]
 run = "scripts/bundle-macos.sh release"
 
+[tasks.mac-install]
+description = "Build the macOS app, copy it to ~/Applications, then free all build output"
+depends = ["mac"]
+run = """
+mkdir -p ~/Applications
+rm -rf ~/Applications/'PJ Photos.app'
+cp -R 'apps/macos/build/PJ Photos.app' ~/Applications/
+cargo clean && rm -rf apps/macos/.build apps/macos/build apps/macos/lib
+echo 'Installed ~/Applications/PJ Photos.app'
+"""
+
 [tasks.mac-run]
 description = "Build and launch the macOS app"
 depends = ["mac"]
