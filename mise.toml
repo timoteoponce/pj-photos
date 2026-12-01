@@ -1,0 +1,29 @@
+[tools]
+rust = "1.91"
+node = "24"
+pnpm = "10"
+
+[tasks.build]
+run = "cargo build --release -p pj-photos-cli"
+
+[tasks.test]
+run = "cargo test --workspace"
+
+[tasks.lint]
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.scan]
+description = "Index the library (resumable)"
+run = "cargo run --release -p pj-photos-cli -- scan"
+
+[tasks.install]
+description = "Build and install pj-photos into ~/.local/bin, then free the build folder"
+run = """
+cargo build --release -p pj-photos-cli
+cp target/release/pj-photos ~/.local/bin/.pj-photos.new && mv -f ~/.local/bin/.pj-photos.new ~/.local/bin/pj-photos
+cargo clean
+"""
+
+[tasks.clean]
+description = "Remove Rust build artifacts (target/)"
+run = "cargo clean"

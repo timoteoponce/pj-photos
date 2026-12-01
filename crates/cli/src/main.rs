@@ -1,0 +1,380 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
+use pj_photos_core::actions;
+use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
+use pj_photos_core::scan::{ScanOptions, Scanner};
+use pj_photos_core::snapshot;
+use pj_photos_core::thumbs::ThumbStore;
+use pj_photos_core::{AppPaths, Config, Db, Progress};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "pj-photos", version, about = "Personal photo library manager")]
+struct Cli {
+    /// Where the index, thumbnails and config live (default: platform app-data dir;
+    /// also settable via PJ_PHOTOS_DATA_DIR).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    /// Use this library folder instead of the configured one (not saved).
+    #[arg(long, global = true)]
+    library: Option<PathBuf>,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Show or change settings.
+    Config {
+        /// Save this folder as the library root.
+        #[arg(long)]
+        set_library: Option<PathBuf>,
+        /// Files read in parallel (keep small for pCloud; 4–8 is a good range).
+        #[arg(long)]
+        threads: Option<usize>,
+    },
+    /// Index the library. Resumable: Ctrl-C any time and run again to continue.
+    Scan {
+        /// Re-try files that failed before.
+        #[arg(long)]
+        retry_errors: bool,
+        /// Index at most N files this run.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Only list folders and register files; don't read their contents.
+        #[arg(long)]
+        walk_only: bool,
+        /// Keep the computer from sleeping while scanning (for overnight runs).
+        #[arg(long)]
+        keep_awake: bool,
+        /// Don't save the index copy to the library drive afterwards.
+        #[arg(long)]
+        no_snapshot: bool,
+    },
+    /// Save a copy of the index + thumbnails to the library drive (`.pj-photos/`).
+    Snapshot,
+    /// Seed this machine's index from the copy on the library drive.
+    Restore,
+    /// Find duplicates (read-only report).
+    Dupes {
+        /// Only these kinds: exact, raw_jpeg, reshare, burst (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// List every group, not just the summary and a few examples.
+        #[arg(long)]
+        all: bool,
+        /// Machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move extra copies to `_duplicates/<run>/` (dry run unless --yes). Undoable.
+    Merge {
+        /// Kinds to merge (default: exact,raw_jpeg,reshare). Bursts need review in the app.
+        #[arg(long, value_delimiter = ',')]
+        kind: Vec<String>,
+        /// Actually move files. Without it, only shows what would happen.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List past merge runs.
+    Runs,
+    /// Put back every file moved by a merge run.
+    Undo { run_id: String },
+    /// Summary of the index and recent jobs.
+    Status {
+        /// Also list files that failed to index.
+        #[arg(long)]
+        errors: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let paths = AppPaths::resolve(cli.data_dir.as_deref())?;
+    let mut config = Config::load(&paths)?;
+    if let Some(lib) = &cli.library {
+        config.library_root = lib.clone();
+    }
+
+    match cli.cmd {
+        Cmd::Config { set_library, threads } => {
+            let mut saved = Config::load(&paths)?;
+            let mut dirty = false;
+            if let Some(l) = set_library {
+                saved.library_root = l;
+                dirty = true;
+            }
+            if let Some(t) = threads {
+                saved.read_threads = t.max(1);
+                dirty = true;
+            }
+            if dirty {
+                saved.save(&paths)?;
+                println!("Saved {}", paths.config_file().display());
+            }
+            println!("config file : {}", paths.config_file().display());
+            println!("data dir    : {}", paths.data_dir.display());
+            println!("library     : {}", saved.library_root.display());
+            println!("threads     : {}", saved.read_threads);
+            println!("excluded    : {}", saved.exclude_dirs.join(", "));
+        }
+        Cmd::Scan { retry_errors, limit, walk_only, keep_awake, no_snapshot } => {
+            if snapshot::can_restore(&paths, &config.library_root) {
+                println!("No local index yet, but the library has a saved copy — restoring it first.");
+                let n = snapshot::restore(&paths, &config.library_root, &TermProgress::default())?;
+                println!("Restored index and {n} thumbnails.");
+            }
+            let db = Db::open(&paths.db_file())?;
+            let cancel = Arc::new(AtomicBool::new(false));
+            {
+                let cancel = cancel.clone();
+                ctrlc::set_handler(move || {
+                    if cancel.swap(true, Ordering::SeqCst) {
+                        std::process::exit(130);
+                    }
+                    eprintln!("\nStopping after files in progress… (Ctrl-C again to quit now)");
+                })?;
+            }
+            let _awake = if keep_awake {
+                Some(
+                    keepawake::Builder::default()
+                        .idle(true)
+                        .reason("Indexing photo library")
+                        .app_name("pj-photos")
+                        .app_reverse_domain("io.github.pj-photos")
+                        .create()?,
+                )
+            } else {
+                None
+            };
+            println!("Library: {}", config.library_root.display());
+            let scanner = Scanner {
+                db: &db,
+                config: &config,
+                thumbs: ThumbStore::new(paths.thumbs_dir(), config.thumb_size),
+                cancel: cancel.clone(),
+            };
+            let bar = TermProgress::default();
+            let r = scanner.run(&ScanOptions { retry_errors, limit, walk_only }, &bar)?;
+            println!(
+                "{} files found · {} new · {} changed · {} gone · {} back",
+                r.seen, r.new, r.changed, r.vanished, r.reappeared
+            );
+            println!("{} indexed · {} errors", r.indexed, r.errors);
+            if r.cancelled {
+                println!("Interrupted — run `pj-photos scan` again to continue where it stopped.");
+            }
+            if r.errors > 0 {
+                println!("See failures with `pj-photos status --errors`.");
+            }
+            if !no_snapshot && !walk_only && !r.cancelled && (r.indexed > 0 || r.vanished > 0 || r.new > 0) {
+                match snapshot::save(&db, &paths, &config.library_root, &TermProgress::default()) {
+                    Ok(s) => println!(
+                        "Index copy saved to the library ({}, {} new thumbnails).",
+                        HumanBytes(s.db_bytes),
+                        s.thumbs_copied
+                    ),
+                    Err(e) => println!("Could not save index copy to the library (will retry next scan): {e:#}"),
+                }
+            }
+        }
+        Cmd::Snapshot => {
+            let db = Db::open(&paths.db_file())?;
+            let s = snapshot::save(&db, &paths, &config.library_root, &TermProgress::default())?;
+            println!("Saved {} index + {} new thumbnails to {}", HumanBytes(s.db_bytes), s.thumbs_copied,
+                snapshot::snapshot_dir(&config.library_root).display());
+        }
+        Cmd::Restore => {
+            let n = snapshot::restore(&paths, &config.library_root, &TermProgress::default())?;
+            println!("Restored index and {n} thumbnails into {}", paths.data_dir.display());
+        }
+        Cmd::Dupes { kind, all, json } => {
+            let db = Db::open(&paths.db_file())?;
+            let kinds: Vec<DupKind> = kind
+                .iter()
+                .map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
+                .collect::<Result<_>>()?;
+            let photos = db.photos_for_dupes()?;
+            let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
+            let ignored = db.ignored_dupe_keys()?;
+            let mut groups = dupes::find_groups(&photos, &DupeOptions::default(), Some(&thumbs));
+            groups.retain(|g| (kinds.is_empty() || kinds.contains(&g.kind)) && !ignored.contains(&g.key));
+            if json {
+                println!("{}", serde_json::to_string_pretty(&groups)?);
+                return Ok(());
+            }
+            print_dupes(&groups, photos.len(), all);
+        }
+        Cmd::Merge { kind, yes } => {
+            let db = Db::open(&paths.db_file())?;
+            let kinds: Vec<DupKind> = if kind.is_empty() {
+                vec![DupKind::Exact, DupKind::RawJpeg, DupKind::Reshare]
+            } else {
+                kind.iter()
+                    .map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
+                    .collect::<Result<_>>()?
+            };
+            if let Some(k) = kinds.iter().find(|k| !k.auto_applicable()) {
+                anyhow::bail!("{} groups are different photos; pick which to keep in the review screen", k.as_str());
+            }
+            let ignored = db.ignored_dupe_keys()?;
+            let photos = db.photos_for_dupes()?;
+            let mut groups = dupes::find_groups(&photos, &DupeOptions::default(), None);
+            groups.retain(|g| kinds.contains(&g.kind) && !ignored.contains(&g.key));
+            let moves = actions::plan(&groups);
+            let bytes: i64 = moves.iter().map(|m| m.size).sum();
+            if !yes {
+                print_dupes(&groups, photos.len(), true);
+                println!(
+                    "Dry run: would move {} files ({}) to {}/_duplicates/<run>/. Re-run with --yes to do it.",
+                    moves.len(), HumanBytes(bytes as u64), config.library_root.display()
+                );
+                return Ok(());
+            }
+            let r = actions::apply(&db, &config.library_root, &moves, &TermProgress::default())?;
+            println!("Run {}: moved {} files ({}).", r.run_id, r.moved, HumanBytes(r.bytes as u64));
+            for (p, why) in &r.skipped {
+                println!("  skipped {p}: {why}");
+            }
+            if r.moved > 0 {
+                println!("Undo with: pj-photos undo {}", r.run_id);
+            }
+        }
+        Cmd::Runs => {
+            let db = Db::open(&paths.db_file())?;
+            for r in actions::runs(&db)? {
+                let state = r.undone_at.map(|u| format!("undone {u}")).unwrap_or_default();
+                println!("{}  {} files  {}  {state}", r.id, r.moved, HumanBytes(r.bytes as u64));
+            }
+        }
+        Cmd::Undo { run_id } => {
+            let db = Db::open(&paths.db_file())?;
+            let r = actions::undo(&db, &config.library_root, &run_id, &TermProgress::default())?;
+            println!("Restored {} files.", r.restored);
+            for (p, why) in &r.skipped {
+                println!("  could not restore {p}: {why}");
+            }
+        }
+        Cmd::Status { errors } => {
+            let db = Db::open(&paths.db_file())?;
+            let s = db.stats()?;
+            let pct = if s.total > 0 { s.indexed as f64 * 100.0 / s.total as f64 } else { 0.0 };
+            println!("Library : {}", config.library_root.display());
+            println!("Files   : {} ({})", s.total, HumanBytes(s.bytes as u64));
+            println!("Indexed : {} ({pct:.1}%) · pending {} · errors {} · missing {}", s.indexed, s.pending, s.errors, s.missing);
+            println!("Kinds   : {}", fmt_pairs(&s.by_kind));
+            println!("Dates   : {}", fmt_pairs(&s.by_date_source));
+            println!("With GPS: {}", s.with_gps);
+            println!("\nRecent jobs:");
+            for j in db.jobs(5)? {
+                println!(
+                    "  #{:<4} {:<5} {:<11} {}/{} ({} err)  {}  {}",
+                    j.id, j.kind, j.state, j.done, j.total, j.errors, j.started_at,
+                    j.message.unwrap_or_default()
+                );
+            }
+            if errors {
+                println!("\nFailed files:");
+                for (p, e) in db.recent_errors(50)? {
+                    println!("  {p}\n      {e}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn print_dupes(groups: &[Group], analysed: usize, all: bool) {
+    println!("Analysed {analysed} indexed photos.\n");
+    for kind in [DupKind::Exact, DupKind::RawJpeg, DupKind::Reshare, DupKind::Burst] {
+        let gs: Vec<&Group> = groups.iter().filter(|g| g.kind == kind).collect();
+        if gs.is_empty() {
+            continue;
+        }
+        let extra: usize = gs.iter().map(|g| g.members.len() - 1).sum();
+        let bytes: i64 = gs.iter().map(|g| g.extra_bytes()).sum();
+        let note = if kind.auto_applicable() { "" } else { "  (review only)" };
+        println!(
+            "== {:<9} {} groups · {} extra files · {}{note}",
+            kind.as_str(), gs.len(), extra, HumanBytes(bytes as u64)
+        );
+        let shown = if all { gs.len() } else { gs.len().min(5) };
+        for g in &gs[..shown] {
+            println!("   {}", g.reason);
+            for m in &g.members {
+                let mark = if m.id == g.keeper { "keep" } else { "  - " };
+                let dims = match (m.width, m.height) {
+                    (Some(w), Some(h)) => format!("{w}x{h}"),
+                    _ => "?".into(),
+                };
+                println!("     {mark} {}  [{dims}, {}]", m.rel_path, HumanBytes(m.size as u64));
+            }
+        }
+        if shown < gs.len() {
+            println!("   … {} more (use --all)", gs.len() - shown);
+        }
+        println!();
+    }
+    if groups.is_empty() {
+        println!("No duplicates found.");
+    }
+}
+
+fn fmt_pairs(p: &[(String, i64)]) -> String {
+    p.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(" · ")
+}
+
+/// indicatif-backed progress: spinner for unknown totals, bar with ETA otherwise.
+#[derive(Default)]
+struct TermProgress {
+    bar: Mutex<Option<ProgressBar>>,
+}
+
+impl Progress for TermProgress {
+    fn phase(&self, name: &str, total: Option<u64>) {
+        let mut slot = self.bar.lock().unwrap();
+        if let Some(old) = slot.take() {
+            old.finish();
+        }
+        let pb = match total {
+            Some(t) => {
+                let pb = ProgressBar::new(t);
+                pb.set_style(
+                    ProgressStyle::with_template(
+                        "{prefix:>12} [{bar:40.cyan/blue}] {pos}/{len} · {per_sec} · ETA {eta_precise} {wide_msg}",
+                    )
+                    .unwrap()
+                    .progress_chars("=> "),
+                );
+                pb
+            }
+            None => {
+                let pb = ProgressBar::new_spinner();
+                pb.set_style(ProgressStyle::with_template("{prefix:>12} {spinner} {pos} files {wide_msg}").unwrap());
+                pb
+            }
+        };
+        pb.set_prefix(name.to_string());
+        pb.enable_steady_tick(Duration::from_millis(200));
+        *slot = Some(pb);
+    }
+    fn inc(&self, n: u64) {
+        if let Some(pb) = &*self.bar.lock().unwrap() {
+            pb.inc(n);
+        }
+    }
+    fn message(&self, msg: &str) {
+        if let Some(pb) = &*self.bar.lock().unwrap() {
+            pb.println(msg);
+        }
+    }
+    fn finish(&self) {
+        if let Some(pb) = self.bar.lock().unwrap().take() {
+            pb.finish();
+        }
+    }
+}

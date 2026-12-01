@@ -1,0 +1,26 @@
+[package]
+name = "pj-photos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+thiserror = "2"
+blake3 = "1"
+chrono = { version = "0.4", features = ["serde"] }
+crossbeam-channel = "0.5"
+directories = "6"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+image_hasher = "3"
+kamadak-exif = "0.6"
+rayon = "1"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

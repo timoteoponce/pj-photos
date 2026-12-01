@@ -1,0 +1,24 @@
+//! pj-photos core: indexing, metadata and (later) duplicates, albums, faces.
+//!
+//! Everything in here is UI-free so the CLI and the Tauri app share it.
+//! The photo files on disk (pCloud) are the source of truth; this crate keeps
+//! a local SQLite index plus a thumbnail cache that are never written to the
+//! library itself.
+
+pub mod actions;
+pub mod config;
+pub mod db;
+pub mod decode;
+pub mod dupes;
+pub mod hashing;
+pub mod index;
+pub mod media;
+pub mod metadata;
+pub mod progress;
+pub mod scan;
+pub mod snapshot;
+pub mod thumbs;
+
+pub use config::{AppPaths, Config};
+pub use db::Db;
+pub use progress::{NoProgress, Progress};
