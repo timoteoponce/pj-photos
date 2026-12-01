@@ -39,6 +39,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        // Development aid: `-debugLayout YES` logs window geometry, to catch
+        // views that force the window to grow.
+        if UserDefaults.standard.bool(forKey: "debugLayout") {
+            Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    for w in NSApp.windows where w.isVisible {
+                        let min = w.contentMinSize
+                        FileHandle.standardError.write(Data("layout window=\(Int(w.frame.width))x\(Int(w.frame.height)) contentMin=\(Int(min.width))x\(Int(min.height)) screen=\(Int(w.screen?.visibleFrame.width ?? 0))x\(Int(w.screen?.visibleFrame.height ?? 0))\n".utf8))
+                    }
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

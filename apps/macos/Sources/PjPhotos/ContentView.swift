@@ -19,12 +19,20 @@ struct ContentView: View {
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
+            Group {
             switch selection ?? .library {
             case .library: LibraryView()
             case .duplicates: DuplicatesView()
             case .cleanup: CleanupView()
             case .history: HistoryView()
             }
+            }
+            // Sections are scroll views and grids whose "ideal" size is all of
+            // their content. Give the column its own modest ideal so it
+            // always takes the window's space instead of growing past it.
+            .frame(minWidth: 400, idealWidth: 900, maxWidth: .infinity,
+                   minHeight: 300, idealHeight: 560, maxHeight: .infinity)
+            .debugSize("detail-\((selection ?? .library).rawValue)")
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {

@@ -27,20 +27,39 @@ struct Thumbnail: View {
     @State private var image: NSImage?
 
     var body: some View {
-        ZStack {
-            Rectangle().fill(.quaternary.opacity(0.6))
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-            } else if path == nil {
-                Image(systemName: "photo").font(.title).foregroundStyle(.tertiary)
+        // The placeholder rectangle decides the size (whatever the parent
+        // proposes); the image is an overlay so a wide photo in .fill mode
+        // can never push the layout wider.
+        Rectangle()
+            .fill(.quaternary.opacity(0.6))
+            .overlay {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                } else if path == nil {
+                    Image(systemName: "photo").font(.title).foregroundStyle(.tertiary)
+                }
             }
-        }
-        .clipped()
+            .clipped()
         .task(id: path) {
             image = nil
             if let path { image = await ThumbnailCache.shared.image(for: path) }
+        }
+    }
+}
+
+extension View {
+    /// With `-debugLayout YES`, log this view's laid-out size (development aid).
+    func debugSize(_ name: String) -> some View {
+        background {
+            if UserDefaults.standard.bool(forKey: "debugLayout") {
+                GeometryReader { g in
+                    Color.clear
+                        .onAppear { FileHandle.standardError.write(Data("size \(name)=\(Int(g.size.width))x\(Int(g.size.height))\n".utf8)) }
+                        .onChange(of: g.size) { _, s in FileHandle.standardError.write(Data("size \(name)=\(Int(s.width))x\(Int(s.height))\n".utf8)) }
+                }
+            }
         }
     }
 }

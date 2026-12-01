@@ -30,6 +30,7 @@ struct CleanupView: View {
             }
             footer
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Cleanup")
         .toolbar {
             ToolbarItem {
@@ -101,6 +102,7 @@ struct CleanupView: View {
             }
             .padding(16)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var emptyState: some View {
