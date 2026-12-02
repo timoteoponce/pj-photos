@@ -33,8 +33,11 @@ struct CleanupView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Cleanup")
         .toolbar {
-            ToolbarItem {
+            ToolbarItemGroup {
                 Button { Task { await model.loadCleanup() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { confirmMove = true } label: { Label("Move to Cleanup…", systemImage: "tray.and.arrow.down") }
+                    .help("Move the selected photos to the _cleanup folder (⌘⌫). Undo from History.")
+                    .disabled(selectedVisible.isEmpty || model.operation != nil)
             }
         }
         .quickLookPreview($quickLook, in: visible.map { URL(fileURLWithPath: $0.absPath) })

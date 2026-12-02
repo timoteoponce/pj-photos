@@ -74,6 +74,9 @@ struct DuplicatesView: View {
             }
             ToolbarItemGroup {
                 Button { Task { await model.loadGroups() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button { if let g = selected { merge(g) } } label: { Label("Merge", systemImage: "arrow.triangle.merge") }
+                    .help("Merge this group: keep the chosen copy, move the rest to _duplicates (⌘↩).")
+                    .disabled(selected.map { choiceBinding(for: $0).wrappedValue.remove.isEmpty } ?? true || model.operation != nil)
                 Button { confirmSafeMerge = true } label: { Label("Merge All Safe…", systemImage: "wand.and.stars") }
                     .disabled(safeGroups.isEmpty || model.operation != nil)
                     .help("Merge every exact copy, RAW+JPEG pair and re-share using the suggested choice. Bursts are left for review.")

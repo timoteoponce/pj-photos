@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated {
                     for w in NSApp.windows where w.isVisible {
                         let min = w.contentMinSize
-                        FileHandle.standardError.write(Data("layout window=\(Int(w.frame.width))x\(Int(w.frame.height)) contentMin=\(Int(min.width))x\(Int(min.height)) screen=\(Int(w.screen?.visibleFrame.width ?? 0))x\(Int(w.screen?.visibleFrame.height ?? 0))\n".utf8))
+                        FileHandle.standardError.write(Data("layout window=\(Int(w.frame.width))x\(Int(w.frame.height)) contentMin=\(Int(min.width))x\(Int(min.height)) contentLayout=\(Int(w.contentLayoutRect.height)) contentView=\(Int(w.contentView?.frame.height ?? 0)) screen=\(Int(w.screen?.visibleFrame.width ?? 0))x\(Int(w.screen?.visibleFrame.height ?? 0))\n".utf8))
                     }
                 }
             }

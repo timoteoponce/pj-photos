@@ -55,9 +55,11 @@ extension View {
         background {
             if UserDefaults.standard.bool(forKey: "debugLayout") {
                 GeometryReader { g in
+                    let f = g.frame(in: .global)
+                    let line = "size \(name)=\(Int(f.width))x\(Int(f.height)) at y=\(Int(f.minY))..\(Int(f.maxY))\n"
                     Color.clear
-                        .onAppear { FileHandle.standardError.write(Data("size \(name)=\(Int(g.size.width))x\(Int(g.size.height))\n".utf8)) }
-                        .onChange(of: g.size) { _, s in FileHandle.standardError.write(Data("size \(name)=\(Int(s.width))x\(Int(s.height))\n".utf8)) }
+                        .onAppear { FileHandle.standardError.write(Data(line.utf8)) }
+                        .onChange(of: line) { _, l in FileHandle.standardError.write(Data(l.utf8)) }
                 }
             }
         }
