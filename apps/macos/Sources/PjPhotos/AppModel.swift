@@ -7,6 +7,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case library = "Library"
     case duplicates = "Duplicates"
     case cleanup = "Cleanup"
+    case deleted = "Recently Deleted"
     case history = "History"
 
     var id: String { rawValue }
@@ -16,6 +17,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         case .library: "externaldrive"
         case .duplicates: "square.on.square"
         case .cleanup: "sparkles"
+        case .deleted: "trash"
         case .history: "clock.arrow.circlepath"
         }
     }
@@ -67,6 +69,8 @@ final class AppModel {
     var cleanupItems: [CleanupItem] = []
     /// Everything in the library for the viewer, newest first.
     var items: [MediaItem] = []
+    /// Recently Deleted, most recently deleted first.
+    var deletedItems: [MediaItem] = []
     var loadingItems = false
     var operation: OperationProgress?
     var loadingGroups = false
@@ -95,7 +99,8 @@ final class AppModel {
         async let cleanup: Void = loadCleanup()
         async let runs: Void = loadRuns()
         async let items: Void = loadItems()
-        _ = await (status, groups, cleanup, runs, items)
+        async let deleted: Void = loadDeleted()
+        _ = await (status, groups, cleanup, runs, items, deleted)
     }
 
     func refreshStatus() async {
@@ -123,6 +128,11 @@ final class AppModel {
         loadingItems = true
         defer { loadingItems = false }
         do { items = try await background { try lib.libraryItems() } } catch { report(error) }
+    }
+
+    func loadDeleted() async {
+        guard let lib = library else { return }
+        do { deletedItems = try await background { try lib.deletedItems() } } catch { report(error) }
     }
 
     func loadRuns() async {
@@ -198,6 +208,48 @@ final class AppModel {
             if let first = r.failed.first {
                 model.errorMessage = "Some runs were kept:\n\(first.path): \(first.reason)"
                     + (r.failed.count > 1 ? "\n…and \(r.failed.count - 1) more" : "")
+            }
+        }
+    }
+
+    func deletePhotos(_ ids: [Int64]) {
+        guard let lib = library, !ids.isEmpty else { return }
+        let relay = makeRelay()
+        runOperation("Deleting \(ids.count) item\(ids.count == 1 ? "" : "s")") {
+            try lib.deletePhotos(ids: ids, listener: relay)
+        } done: { model, r in
+            var text = "Moved \(r.moved) item\(r.moved == 1 ? "" : "s") to Recently Deleted"
+            if !r.skipped.isEmpty { text += " · \(r.skipped.count) skipped" }
+            model.notice = text
+            if let first = r.skipped.first {
+                model.errorMessage = "Some items were left in place:\n\(first.path): \(first.reason)"
+                    + (r.skipped.count > 1 ? "\n…and \(r.skipped.count - 1) more" : "")
+            }
+        }
+    }
+
+    func restorePhotos(_ ids: [Int64]) {
+        guard let lib = library, !ids.isEmpty else { return }
+        let relay = makeRelay()
+        runOperation("Restoring \(ids.count) item\(ids.count == 1 ? "" : "s")") {
+            try lib.restorePhotos(ids: ids, listener: relay)
+        } done: { model, r in
+            model.notice = "Restored \(r.restored) item\(r.restored == 1 ? "" : "s") to the library"
+            if let first = r.skipped.first {
+                model.errorMessage = "Could not restore \(first.path): \(first.reason)"
+            }
+        }
+    }
+
+    func emptyDeleted() {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        runOperation("Emptying Recently Deleted") {
+            try lib.emptyDeleted(listener: relay)
+        } done: { model, r in
+            model.notice = "Moved \(r.files) item\(r.files == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to the Trash"
+            if let first = r.failed.first {
+                model.errorMessage = "Some items were kept:\n\(first.path): \(first.reason)"
             }
         }
     }
@@ -316,6 +368,13 @@ enum Format {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         guard let d = f.date(from: s) else { return s }
+        return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// UTC "2026-12-02T08:48:44Z" (when the app did something) → local "2 Dec 2026, 09:48"
+    static func moment(_ s: String?) -> String? {
+        guard let s else { return nil }
+        guard let d = ISO8601DateFormatter().date(from: s) else { return s }
         return d.formatted(date: .abbreviated, time: .shortened)
     }
 

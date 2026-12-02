@@ -14,7 +14,7 @@ struct HistoryView: View {
         Group {
             if model.runs.isEmpty {
                 ContentUnavailableView("Nothing moved yet", systemImage: "clock",
-                                       description: Text("Merged duplicates (moved to _duplicates) and cleaned-up photos (moved to _cleanup) are listed here, so each run can be undone."))
+                                       description: Text("Merged duplicates (moved to _duplicates), cleaned-up photos (_cleanup) and deleted photos (_deleted) are listed here, so each run can be undone."))
             } else {
                 List(model.runs) { run in
                     RunRow(run: run, busy: model.operation != nil) { pendingUndo = run }
@@ -45,7 +45,7 @@ struct HistoryView: View {
         }
         .task { await model.loadRuns() }
         .confirmationDialog(
-            "Undo \(pendingUndo?.isCleanup == true ? "cleanup" : "merge") \(pendingUndo?.id ?? "")?",
+            "Undo \(pendingUndo.map { $0.purpose.noun } ?? "") \(pendingUndo?.id ?? "")?",
             isPresented: Binding(get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } }),
             presenting: pendingUndo
         ) { run in
@@ -58,6 +58,32 @@ struct HistoryView: View {
 
 extension MergeRun: Identifiable {}
 
+extension RunPurpose {
+    var title: String {
+        switch self {
+        case .duplicates: "Duplicate merge"
+        case .cleanup: "Cleanup"
+        case .deleted: "Deleted"
+        }
+    }
+
+    var noun: String {
+        switch self {
+        case .duplicates: "merge"
+        case .cleanup: "cleanup"
+        case .deleted: "delete"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .duplicates: "square.on.square"
+        case .cleanup: "sparkles"
+        case .deleted: "trash"
+        }
+    }
+}
+
 struct RunRow: View {
     let run: MergeRun
     let busy: Bool
@@ -65,11 +91,11 @@ struct RunRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: run.undoneAt != nil ? "arrow.uturn.backward.circle" : (run.isCleanup ? "sparkles" : "square.on.square"))
+            Image(systemName: run.undoneAt != nil ? "arrow.uturn.backward.circle" : run.purpose.icon)
                 .font(.title2)
                 .foregroundStyle(run.undoneAt == nil ? Color.accentColor : Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(run.isCleanup ? "Cleanup" : "Duplicate merge") · \(run.id)").font(.headline).monospacedDigit()
+                Text("\(run.purpose.title) · \(run.id)").font(.headline).monospacedDigit()
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()

@@ -161,6 +161,8 @@ pub struct MediaItem {
     /// True when the date is only the file's modification time.
     pub date_is_guess: bool,
     pub duration: Option<f64>,
+    /// In Recently Deleted: when it was deleted.
+    pub deleted_at: Option<String>,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq)]
@@ -240,10 +242,29 @@ pub struct MergeRun {
     pub moved: i64,
     pub bytes: i64,
     pub undone_at: Option<String>,
-    /// True for cleanup runs (`_cleanup/`), false for duplicate merges (`_duplicates/`).
-    pub is_cleanup: bool,
+    pub purpose: RunPurpose,
     /// Folder inside the library, e.g. `_cleanup/2026-12-01_101500`.
     pub folder: String,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunPurpose {
+    /// Duplicate merge (`_duplicates/`).
+    Duplicates,
+    /// Cleanup suggestions (`_cleanup/`).
+    Cleanup,
+    /// Deleted from the viewer (`_deleted/`, "Recently Deleted").
+    Deleted,
+}
+
+impl From<actions::Purpose> for RunPurpose {
+    fn from(p: actions::Purpose) -> Self {
+        match p {
+            actions::Purpose::Duplicates => Self::Duplicates,
+            actions::Purpose::Cleanup => Self::Cleanup,
+            actions::Purpose::Deleted => Self::Deleted,
+        }
+    }
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq, Hash)]
@@ -313,6 +334,28 @@ pub struct Library {
 }
 
 impl Library {
+    fn media(&self, items: Vec<browse::Item>) -> Vec<MediaItem> {
+        let root = self.cfg().library_root;
+        let thumbs = self.thumbs();
+        items
+            .into_iter()
+            .map(|i| MediaItem {
+                id: i.id,
+                abs_path: root.join(&i.rel_path).to_string_lossy().into(),
+                thumb_path: i.hash.as_deref().filter(|_| i.has_thumb).map(|h| thumbs.path_for(h).to_string_lossy().into()),
+                is_video: i.kind == "video",
+                rel_path: i.rel_path,
+                size: i.size,
+                width: i.width,
+                height: i.height,
+                taken_at: i.taken_at,
+                date_is_guess: i.taken_at_source.as_deref() == Some("mtime"),
+                duration: i.duration,
+                deleted_at: i.deleted_at,
+            })
+            .collect()
+    }
+
     fn db(&self) -> R<Db> {
         Ok(Db::open(&self.paths.db_file())?)
     }
@@ -448,24 +491,46 @@ impl Library {
     /// Everything in the library for the viewer, newest first.
     pub fn library_items(&self) -> R<Vec<MediaItem>> {
         let db = self.db()?;
-        let root = self.cfg().library_root;
-        let thumbs = self.thumbs();
-        Ok(browse::items(&db)?
-            .into_iter()
-            .map(|i| MediaItem {
-                id: i.id,
-                abs_path: root.join(&i.rel_path).to_string_lossy().into(),
-                thumb_path: i.hash.as_deref().filter(|_| i.has_thumb).map(|h| thumbs.path_for(h).to_string_lossy().into()),
-                is_video: i.kind == "video",
-                rel_path: i.rel_path,
-                size: i.size,
-                width: i.width,
-                height: i.height,
-                taken_at: i.taken_at,
-                date_is_guess: i.taken_at_source.as_deref() == Some("mtime"),
-                duration: i.duration,
-            })
-            .collect())
+        Ok(self.media(browse::items(&db)?))
+    }
+
+    /// Recently Deleted, most recently deleted first.
+    pub fn deleted_items(&self) -> R<Vec<MediaItem>> {
+        let db = self.db()?;
+        Ok(self.media(browse::deleted(&db)?))
+    }
+
+    /// Move these photos to Recently Deleted (`_deleted/<run>/`; restorable).
+    pub fn delete_photos(&self, ids: Vec<i64>, listener: Arc<dyn ProgressListener>) -> R<MergeResult> {
+        let _busy = self.exclusive()?;
+        let db = self.db()?;
+        let moves = actions::plan_delete(&db, &ids)?;
+        let r = actions::apply_for(&db, &self.cfg().library_root, &moves, actions::Purpose::Deleted, &Bridge::new(listener))?;
+        Ok(MergeResult {
+            run_id: r.run_id,
+            moved: r.moved,
+            bytes: r.bytes,
+            skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
+    }
+
+    /// Put these moved photos back where they were.
+    pub fn restore_photos(&self, ids: Vec<i64>, listener: Arc<dyn ProgressListener>) -> R<UndoResult> {
+        let _busy = self.exclusive()?;
+        let r = actions::restore(&self.db()?, &self.cfg().library_root, &ids, &Bridge::new(listener))?;
+        Ok(UndoResult { restored: r.restored, skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect() })
+    }
+
+    /// Empty Recently Deleted: its photos go to the system Trash.
+    pub fn empty_deleted(&self, listener: Arc<dyn ProgressListener>) -> R<PurgeResult> {
+        let _busy = self.exclusive()?;
+        let r = actions::empty_deleted(&self.db()?, &self.cfg().library_root, &Bridge::new(listener))?;
+        Ok(PurgeResult {
+            runs: r.runs,
+            files: r.files,
+            bytes: r.bytes,
+            failed: r.failed.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
     }
 
     /// Ask the running operation to stop soon (work done so far is kept).
@@ -550,7 +615,7 @@ impl Library {
         Ok(actions::runs(&self.db()?)?
             .into_iter()
             .map(|r| MergeRun {
-                is_cleanup: r.purpose == actions::Purpose::Cleanup,
+                purpose: r.purpose.into(),
                 folder: r.folder,
                 id: r.id,
                 created_at: r.created_at,

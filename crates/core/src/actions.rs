@@ -18,8 +18,10 @@ use std::path::{Path, PathBuf};
 
 pub const QUARANTINE_DIR: &str = "_duplicates";
 pub const CLEANUP_DIR: &str = "_cleanup";
+/// "Recently Deleted": photos the user deleted, until restored or emptied.
+pub const DELETED_DIR: &str = "_deleted";
 /// Folders this app moves files into; never indexed, whatever the config says.
-pub const MANAGED_DIRS: [&str; 2] = [QUARANTINE_DIR, CLEANUP_DIR];
+pub const MANAGED_DIRS: [&str; 3] = [QUARANTINE_DIR, CLEANUP_DIR, DELETED_DIR];
 
 /// Why files are being moved; decides the folder and wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -27,6 +29,8 @@ pub const MANAGED_DIRS: [&str; 2] = [QUARANTINE_DIR, CLEANUP_DIR];
 pub enum Purpose {
     Duplicates,
     Cleanup,
+    /// Deleted by the user from the viewer.
+    Deleted,
 }
 
 impl Purpose {
@@ -34,19 +38,21 @@ impl Purpose {
         match self {
             Self::Duplicates => QUARANTINE_DIR,
             Self::Cleanup => CLEANUP_DIR,
+            Self::Deleted => DELETED_DIR,
         }
     }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Duplicates => "duplicates",
             Self::Cleanup => "cleanup",
+            Self::Deleted => "deleted",
         }
     }
     fn parse(s: &str) -> Self {
-        if s == "cleanup" {
-            Self::Cleanup
-        } else {
-            Self::Duplicates
+        match s {
+            "cleanup" => Self::Cleanup,
+            "deleted" => Self::Deleted,
+            _ => Self::Duplicates,
         }
     }
 }
@@ -76,6 +82,18 @@ pub fn plan(groups: &[Group]) -> Vec<Move> {
             })
         })
         .collect()
+}
+
+/// Moves for photos the user deleted (by id). Already-moved or missing ones are left out.
+pub fn plan_delete(db: &Db, ids: &[i64]) -> Result<Vec<Move>> {
+    let mut s = db.conn.prepare("SELECT kind, rel_path, size FROM photos WHERE id=?1 AND missing=0 AND quarantine_run IS NULL")?;
+    let mut out = Vec::new();
+    for &id in ids {
+        if let Some((kind, rel_path, size)) = s.query_row([id], |r| Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?))).optional()? {
+            out.push(Move { photo_id: id, keeper_id: None, kind, rel_path, size });
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -133,6 +151,7 @@ pub fn apply_for(db: &Db, root: &Path, moves: &[Move], purpose: Purpose, progres
     let phase = match purpose {
         Purpose::Duplicates => "Moving duplicates",
         Purpose::Cleanup => "Moving to cleanup",
+        Purpose::Deleted => "Moving to Recently Deleted",
     };
     progress.phase(phase, Some(moves.len() as u64));
     for m in moves {
@@ -219,15 +238,46 @@ pub struct UndoReport {
 
 /// Put every file of a run back where it was.
 pub fn undo(db: &Db, root: &Path, run_id: &str, progress: &dyn Progress) -> Result<UndoReport> {
-    let rows: Vec<(i64, String, String)> = {
-        let mut s =
-            db.conn.prepare("SELECT id, rel_path, original_path FROM photos WHERE quarantine_run=?1 AND original_path IS NOT NULL")?;
-        let v = s.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
-        v
-    };
+    let rows = moved_rows(db, "quarantine_run=?1", [run_id])?;
+    let report = restore_rows(db, root, rows, progress)?;
+    if report.skipped.is_empty() {
+        close_run(db, root, run_id)?;
+    }
+    Ok(report)
+}
+
+/// Put back individual photos (e.g. from Recently Deleted). A run whose last
+/// file comes back is marked undone.
+pub fn restore(db: &Db, root: &Path, ids: &[i64], progress: &dyn Progress) -> Result<UndoReport> {
+    let mut rows = Vec::new();
+    for &id in ids {
+        rows.extend(moved_rows(db, "id=?1", [id])?);
+    }
+    let runs: std::collections::BTreeSet<String> = rows.iter().map(|r| r.3.clone()).collect();
+    let report = restore_rows(db, root, rows, progress)?;
+    for run in runs {
+        let left: i64 = db.conn.query_row("SELECT COUNT(*) FROM photos WHERE quarantine_run=?1", [&run], |r| r.get(0))?;
+        if left == 0 {
+            close_run(db, root, &run)?;
+        }
+    }
+    Ok(report)
+}
+
+/// (id, current rel path, original rel path, run) of moved photos matching `filter`.
+fn moved_rows<P: rusqlite::Params>(db: &Db, filter: &str, p: P) -> Result<Vec<(i64, String, String, String)>> {
+    let mut s = db.conn.prepare(&format!(
+        "SELECT id, rel_path, original_path, quarantine_run FROM photos
+         WHERE {filter} AND quarantine_run IS NOT NULL AND original_path IS NOT NULL"
+    ))?;
+    let v = s.query_map(p, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
+    Ok(v)
+}
+
+fn restore_rows(db: &Db, root: &Path, rows: Vec<(i64, String, String, String)>, progress: &dyn Progress) -> Result<UndoReport> {
     let mut report = UndoReport::default();
     progress.phase("Restoring", Some(rows.len() as u64));
-    for (id, now_at, original) in rows {
+    for (id, now_at, original, _run) in rows {
         progress.inc(1);
         let (src, dst) = (root.join(&now_at), root.join(&original));
         let res = (|| -> Result<()> {
@@ -247,18 +297,21 @@ pub fn undo(db: &Db, root: &Path, run_id: &str, progress: &dyn Progress) -> Resu
             Err(e) => report.skipped.push((original, format!("{e:#}"))),
         }
     }
-    if report.skipped.is_empty() {
-        db.conn.execute("UPDATE dupe_runs SET undone_at=?2 WHERE id=?1", params![run_id, now()])?;
-        let dir: String = db
-            .conn
-            .query_row("SELECT dir FROM dupe_runs WHERE id=?1", [run_id], |r| r.get(0))
-            .optional()?
-            .unwrap_or_else(|| QUARANTINE_DIR.into());
-        let run_dir = root.join(dir).join(run_id);
-        let _ = std::fs::rename(run_dir.join("manifest.jsonl"), run_dir.join("manifest.undone.jsonl"));
-        remove_empty_dirs(&run_dir);
-    }
     Ok(report)
+}
+
+/// Mark a fully restored run as undone and tidy its folder.
+fn close_run(db: &Db, root: &Path, run_id: &str) -> Result<()> {
+    db.conn.execute("UPDATE dupe_runs SET undone_at=?2 WHERE id=?1", params![run_id, now()])?;
+    let dir: String = db
+        .conn
+        .query_row("SELECT dir FROM dupe_runs WHERE id=?1", [run_id], |r| r.get(0))
+        .optional()?
+        .unwrap_or_else(|| QUARANTINE_DIR.into());
+    let run_dir = root.join(dir).join(run_id);
+    let _ = std::fs::rename(run_dir.join("manifest.jsonl"), run_dir.join("manifest.undone.jsonl"));
+    remove_empty_dirs(&run_dir);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,12 +364,27 @@ pub struct PurgeReport {
 /// files stay recoverable from the Trash until it's emptied, but these runs
 /// can no longer be undone from the app.
 pub fn purge(db: &Db, root: &Path, progress: &dyn Progress) -> Result<PurgeReport> {
-    purge_with(db, root, progress, &trash_dir)
+    purge_with(db, root, None, progress, &trash_dir)
 }
 
-/// `purge` with a custom way of disposing of a run folder (tests).
-pub fn purge_with(db: &Db, root: &Path, progress: &dyn Progress, dispose: &dyn Fn(&Path) -> Result<()>) -> Result<PurgeReport> {
-    let all = runs(db)?;
+/// "Empty Recently Deleted": send the deleted photos to the system Trash.
+pub fn empty_deleted(db: &Db, root: &Path, progress: &dyn Progress) -> Result<PurgeReport> {
+    purge_with(db, root, Some(Purpose::Deleted), progress, &trash_dir)
+}
+
+/// `purge`, optionally limited to the still-active runs of one purpose, with a
+/// custom way of disposing of a run folder (tests).
+pub fn purge_with(
+    db: &Db,
+    root: &Path,
+    only: Option<Purpose>,
+    progress: &dyn Progress,
+    dispose: &dyn Fn(&Path) -> Result<()>,
+) -> Result<PurgeReport> {
+    let mut all = runs(db)?;
+    if let Some(p) = only {
+        all.retain(|r| r.purpose == p && r.undone_at.is_none());
+    }
     let mut report = PurgeReport::default();
     progress.phase("Moving to Trash", Some(all.len() as u64));
     for run in all {

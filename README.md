@@ -35,6 +35,10 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
 - **Photos:** the whole library as a grid, by month or by folder, newest first. Search by folder or file
   name, show photos and/or videos, resize the thumbnails. Double-click (or space) opens Quick Look:
   full size, plays videos, ←/→ to go through the rest.
+  Select with click, ⌘-click, shift-click, a section's "Select" or ⌘A; ⌘⌫ (or right-click → Delete)
+  moves the selection to **Recently Deleted**.
+- **Recently Deleted:** deleted photos wait in `_deleted/` in the library. Restore some or all, or
+  "Empty…" to send them to the macOS Trash.
 - **Library:** where the library is (and whether it's reachable), indexing progress, what's left to
   index, files that failed, and Scan / Retry / Stop with a live progress bar.
 - **Duplicates:** groups filtered by kind, side-by-side cards with thumbnails, the suggested copy to

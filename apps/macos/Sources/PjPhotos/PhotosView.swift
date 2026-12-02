@@ -4,8 +4,9 @@ import QuickLook
 import SwiftUI
 
 /// The photo viewer: every photo and video in the library as a grid, by
-/// month (newest first) or by folder. Click to select, double-click or
-/// space for Quick Look (full size, plays videos, ←/→ to move through).
+/// month (newest first) or by folder. Click to select (⌘-click adds,
+/// shift-click a range), double-click or space for Quick Look (full size,
+/// plays videos, ←/→ to move through), ⌘⌫ to delete (to Recently Deleted).
 struct PhotosView: View {
     enum Grouping: String, CaseIterable, Identifiable {
         case months = "Months", folders = "Folders"
@@ -24,7 +25,8 @@ struct PhotosView: View {
     @State private var search = ""
     @State private var sections: [PhotoSection] = []
     @State private var urls: [URL] = []
-    @State private var selected: Int64?
+    @State private var order: [Int64] = []
+    @State private var selection = GridSelection()
     @State private var quickLook: URL?
 
     private var shownCount: Int { sections.reduce(0) { $0 + $1.items.count } }
@@ -43,7 +45,7 @@ struct PhotosView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Photos")
-        .navigationSubtitle(model.items.isEmpty ? "" : "\(Format.number(Int64(shownCount))) items")
+        .navigationSubtitle(subtitle)
         .searchable(text: $search, placement: .toolbar, prompt: "Folder or file name")
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -65,10 +67,15 @@ struct PhotosView: View {
                 }
                 .frame(width: 110)
                 .help("Thumbnail size")
+                Button(role: .destructive) { deleteSelected() } label: { Label("Delete", systemImage: "trash") }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .help("Move the selected items to Recently Deleted (⌘⌫). You can restore them from there.")
+                    .disabled(selection.ids.isEmpty || model.operation != nil)
             }
         }
         .quickLookPreview($quickLook, in: urls)
         .task(id: rebuildKey) { rebuild() }
+        .onChange(of: order) { _, ids in selection.keep(only: ids) }
     }
 
     // MARK: pieces
@@ -86,7 +93,9 @@ struct PhotosView: View {
                         Section {
                             ForEach(section.items, id: \.id) { item in cell(item) }
                         } header: {
-                            SectionHeader(section: section)
+                            SectionHeader(section: section) {
+                                selection.select(section.items.map(\.id), adding: NSEvent.modifierFlags.contains(.command))
+                            }
                         }
                     }
                 }
@@ -96,8 +105,18 @@ struct PhotosView: View {
             .focusable()
             .focusEffectDisabled()
             .onKeyPress(.space) {
-                guard let id = selected, let item = model.items.first(where: { $0.id == id }) else { return .ignored }
+                guard let id = order.first(where: selection.ids.contains),
+                      let item = model.items.first(where: { $0.id == id }) else { return .ignored }
                 open(item)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                selection.clear()
+                return .handled
+            }
+            .onKeyPress(characters: ["a"], phases: .down) { press in
+                guard press.modifiers.contains(.command) else { return .ignored }
+                selection.select(order, adding: false)
                 return .handled
             }
         }
@@ -105,9 +124,9 @@ struct PhotosView: View {
 
     private func cell(_ item: MediaItem) -> some View {
         let pixels: Int = cellSize > 170 ? 512 : 320
-        return PhotoCell(item: item, selected: selected == item.id, maxPixels: pixels)
+        return PhotoCell(item: item, selected: selection.ids.contains(item.id), maxPixels: pixels)
             .onTapGesture(count: 2) { open(item) }
-            .onTapGesture { selected = item.id }
+            .onTapGesture { selection.click(item.id, order: order) }
             .contextMenu { menu(for: item) }
     }
 
@@ -115,6 +134,11 @@ struct PhotosView: View {
         Button("Quick Look") { open(item) }
         Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: item.absPath)) }
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.absPath)]) }
+        Divider()
+        // Right-clicking inside the selection acts on all of it; elsewhere, on that item.
+        let targets = selection.ids.contains(item.id) ? Array(selection.ids) : [item.id]
+        Button(targets.count > 1 ? "Delete \(targets.count) Items" : "Delete") { delete(targets) }
+            .disabled(model.operation != nil)
     }
 
     private var emptyState: some View {
@@ -127,9 +151,25 @@ struct PhotosView: View {
 
     // MARK: actions
 
+    private var subtitle: String {
+        guard !model.items.isEmpty else { return "" }
+        let n = "\(Format.number(Int64(shownCount))) items"
+        return selection.ids.isEmpty ? n : "\(Format.number(Int64(selection.ids.count))) selected · \(n)"
+    }
+
     private func open(_ item: MediaItem) {
-        selected = item.id
+        if !selection.ids.contains(item.id) { selection.select([item.id], adding: false) }
         quickLook = URL(fileURLWithPath: item.absPath)
+    }
+
+    private func deleteSelected() {
+        delete(order.filter(selection.ids.contains))
+    }
+
+    private func delete(_ ids: [Int64]) {
+        guard !ids.isEmpty else { return }
+        selection.ids.subtract(ids)
+        model.deletePhotos(ids)
     }
 
     private func rebuild() {
@@ -144,6 +184,7 @@ struct PhotosView: View {
         }
         sections = grouping == .months ? PhotoSection.byMonth(filtered) : PhotoSection.byFolder(filtered)
         urls = sections.flatMap { $0.items.map { URL(fileURLWithPath: $0.absPath) } }
+        order = sections.flatMap { $0.items.map(\.id) }
         if UserDefaults.standard.bool(forKey: "debugLayout") {
             FileHandle.standardError.write(Data("photos: \(model.items.count) items -> \(sections.count) sections, \(urls.count) shown\n".utf8))
         }
@@ -214,12 +255,18 @@ struct PhotoSection: Identifiable {
 
 struct SectionHeader: View {
     let section: PhotoSection
+    var selectAll: (() -> Void)?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(section.title).font(.title3.weight(.semibold))
             Text(section.subtitle).font(.callout).foregroundStyle(.secondary)
             Spacer()
+            if let selectAll {
+                Button("Select", action: selectAll)
+                    .buttonStyle(.borderless)
+                    .help("Select everything in \(section.title) (⌘-click to add to the selection)")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
@@ -266,5 +313,41 @@ struct PhotoCell: View {
         if let d = Format.duration(item.duration) { info.append(d) }
         lines.append(info.joined(separator: " · "))
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Finder-style selection for photo grids: click selects one, ⌘-click
+/// toggles, shift-click selects the range from the last clicked item.
+struct GridSelection {
+    var ids: Set<Int64> = []
+    private var anchor: Int64?
+
+    mutating func click(_ id: Int64, order: [Int64]) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift), let anchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: id) {
+            ids.formUnion(order[min(a, b)...max(a, b)])
+        } else if flags.contains(.command) {
+            if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+            anchor = id
+        } else {
+            ids = [id]
+            anchor = id
+        }
+    }
+
+    mutating func select(_ list: [Int64], adding: Bool) {
+        if adding { ids.formUnion(list) } else { ids = Set(list) }
+        anchor = list.first
+    }
+
+    mutating func clear() {
+        ids = []
+        anchor = nil
+    }
+
+    /// Drop ids that are no longer shown.
+    mutating func keep(only shown: [Int64]) {
+        ids.formIntersection(shown)
+        if let a = anchor, !ids.contains(a), !shown.contains(a) { anchor = nil }
     }
 }

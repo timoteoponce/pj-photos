@@ -26,6 +26,7 @@ struct ContentView: View {
                     case .library: LibraryView()
                     case .duplicates: DuplicatesView()
                     case .cleanup: CleanupView()
+                    case .deleted: RecentlyDeletedView()
                     case .history: HistoryView()
                     }
                 }
@@ -61,6 +62,7 @@ struct ContentView: View {
         switch item {
         case .duplicates: model.groups.count
         case .cleanup: model.cleanupItems.count
+        case .deleted: model.deletedItems.count
         default: 0
         }
     }

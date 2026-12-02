@@ -126,7 +126,7 @@ fn purge_trashes_run_folders_and_clears_history() {
         std::fs::rename(p, bin.join(p.file_name().unwrap()))?;
         Ok(())
     };
-    let r = actions::purge_with(&db, &root, &NoProgress, &dispose).unwrap();
+    let r = actions::purge_with(&db, &root, None, &NoProgress, &dispose).unwrap();
     assert_eq!((r.runs, r.files), (2, 1), "{r:?}");
     assert!(r.failed.is_empty());
 
@@ -139,4 +139,49 @@ fn purge_trashes_run_folders_and_clears_history() {
     scan(&db, &root, &data);
     assert_eq!(db.stats().unwrap().total, 2);
     assert_eq!(db.stats().unwrap().missing, 0);
+}
+
+#[test]
+fn delete_restore_and_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, data, bin) = (tmp.path().join("lib"), tmp.path().join("data"), tmp.path().join("trash"));
+    save(&photo(), &root.join("2021-trip/IMG_0001.JPG"));
+    save(&flyer(), &root.join("2021-trip/IMG_0002.JPG"));
+    save(&DynamicImage::ImageRgb8(RgbImage::from_pixel(800, 600, Rgb([2, 2, 2]))), &root.join("2021-trip/IMG_0003.JPG"));
+    let db = Db::open(&data.join("library.sqlite")).unwrap();
+    scan(&db, &root, &data);
+    let ids: Vec<i64> = pj_photos_core::browse::items(&db).unwrap().iter().map(|i| i.id).collect();
+    assert_eq!(ids.len(), 3);
+
+    // Delete two: they leave the library view and show up in Recently Deleted.
+    let r = actions::apply_for(&db, &root, &actions::plan_delete(&db, &ids[..2]).unwrap(), Purpose::Deleted, &NoProgress).unwrap();
+    assert_eq!(r.moved, 2);
+    assert_eq!(pj_photos_core::browse::items(&db).unwrap().len(), 1);
+    let deleted = pj_photos_core::browse::deleted(&db).unwrap();
+    assert_eq!(deleted.len(), 2);
+    assert!(deleted.iter().all(|d| d.deleted_at.is_some() && d.rel_path.starts_with("_deleted/")));
+    // Deleting the same photo again is a no-op.
+    assert!(actions::plan_delete(&db, &ids[..1]).unwrap().is_empty());
+    // A rescan neither indexes _deleted/ nor loses track of anything.
+    scan(&db, &root, &data);
+    assert_eq!(db.stats().unwrap().total, 1);
+
+    // Restore one; the run stays open while the other is still deleted.
+    let back = actions::restore(&db, &root, &[deleted[0].id], &NoProgress).unwrap();
+    assert_eq!(back.restored, 1);
+    assert_eq!(pj_photos_core::browse::items(&db).unwrap().len(), 2);
+    assert!(actions::runs(&db).unwrap()[0].undone_at.is_none());
+
+    // Empty sends the rest to the trash; other history is untouched.
+    std::fs::create_dir_all(&bin).unwrap();
+    let dispose = |p: &std::path::Path| -> anyhow::Result<()> {
+        std::fs::rename(p, bin.join(p.file_name().unwrap()))?;
+        Ok(())
+    };
+    let e = actions::purge_with(&db, &root, Some(Purpose::Deleted), &NoProgress, &dispose).unwrap();
+    assert_eq!(e.files, 1);
+    assert!(pj_photos_core::browse::deleted(&db).unwrap().is_empty());
+    assert!(!root.join("_deleted").exists());
+    assert_eq!(pj_photos_core::browse::items(&db).unwrap().len(), 2);
+    assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1);
 }
