@@ -103,6 +103,13 @@ enum Cmd {
     Runs,
     /// Put back every file moved by a merge run.
     Undo { run_id: String },
+    /// Send every _duplicates/ and _cleanup/ run folder to the system Trash and
+    /// clear the history. Those runs can no longer be undone.
+    Purge {
+        /// Actually do it (otherwise only show what would happen).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Summary of the index and recent jobs.
     Status {
         /// Also list files that failed to index.
@@ -318,6 +325,27 @@ fn main() -> Result<()> {
             println!("Restored {} files.", r.restored);
             for (p, why) in &r.skipped {
                 println!("  could not restore {p}: {why}");
+            }
+        }
+        Cmd::Purge { yes } => {
+            let db = Db::open(&paths.db_file())?;
+            let runs = actions::runs(&db)?;
+            let live: Vec<_> = runs.iter().filter(|r| r.undone_at.is_none()).collect();
+            let (files, bytes) = live.iter().fold((0, 0), |(f, b), r| (f + r.moved, b + r.bytes));
+            if !yes {
+                println!(
+                    "{} runs in history; {} hold {files} moved files ({}) that would go to the Trash.",
+                    runs.len(),
+                    live.len(),
+                    HumanBytes(bytes as u64)
+                );
+                println!("Run again with --yes to do it.");
+                return Ok(());
+            }
+            let r = actions::purge(&db, &config.library_root, &TermProgress::default())?;
+            println!("Cleared {} runs; {} files ({}) moved to the Trash.", r.runs, r.files, HumanBytes(r.bytes as u64));
+            for (f, why) in &r.failed {
+                println!("  kept {f}: {why}");
             }
         }
         Cmd::Status { errors } => {

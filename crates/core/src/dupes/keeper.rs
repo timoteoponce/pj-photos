@@ -94,6 +94,7 @@ mod tests {
             camera_model: None,
             camera_serial: None,
             first_seen: String::new(),
+            sharpness: None,
         }
     }
 

@@ -8,7 +8,7 @@
 //! 3. reshare   – smaller/recompressed copy of the same image (WhatsApp etc.)
 //! 4. burst     – near-identical frames shot seconds apart (review only)
 
-mod bktree;
+mod hamming;
 mod keeper;
 mod rules;
 
@@ -69,6 +69,10 @@ pub struct PhotoInfo {
     pub camera_model: Option<String>,
     pub camera_serial: Option<String>,
     pub first_seen: String,
+    /// Sharpness (variance of the Laplacian on the thumbnail) from the
+    /// quality check, when it has run. Saves decoding thumbnails for bursts.
+    #[serde(skip)]
+    pub sharpness: Option<f64>,
 }
 
 impl PhotoInfo {

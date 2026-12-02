@@ -348,9 +348,11 @@ impl Db {
     /// Every indexed, present photo with what duplicate analysis needs.
     pub fn photos_for_dupes(&self) -> Result<Vec<crate::dupes::PhotoInfo>> {
         let mut s = self.conn.prepare(
-            "SELECT id, rel_path, kind, size, hash, phash, dhash, width, height, taken_at, taken_at_source,
-                    camera_make, camera_model, camera_serial, first_seen
-             FROM photos WHERE missing=0 AND quarantine_run IS NULL AND state='indexed' AND hash IS NOT NULL",
+            "SELECT p.id, p.rel_path, p.kind, p.size, p.hash, p.phash, p.dhash, p.width, p.height, p.taken_at,
+                    p.taken_at_source, p.camera_make, p.camera_model, p.camera_serial, p.first_seen,
+                    json_extract(q.metrics, '$.lap_var')
+             FROM photos p LEFT JOIN photo_quality q ON q.photo_id = p.id AND q.hash = p.hash
+             WHERE p.missing=0 AND p.quarantine_run IS NULL AND p.state='indexed' AND p.hash IS NOT NULL",
         )?;
         let v = s
             .query_map([], |r| {
@@ -370,6 +372,7 @@ impl Db {
                     camera_model: r.get(12)?,
                     camera_serial: r.get(13)?,
                     first_seen: r.get(14)?,
+                    sharpness: r.get(15)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;

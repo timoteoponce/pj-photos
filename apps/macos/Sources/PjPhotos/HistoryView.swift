@@ -4,6 +4,11 @@ import SwiftUI
 struct HistoryView: View {
     @Environment(AppModel.self) private var model
     @State private var pendingUndo: MergeRun?
+    @State private var confirmPurge = false
+
+    private var live: [MergeRun] { model.runs.filter { $0.undoneAt == nil } }
+    private var liveFiles: Int64 { live.reduce(0) { $0 + $1.moved } }
+    private var liveBytes: Int64 { live.reduce(0) { $0 + $1.bytes } }
 
     var body: some View {
         Group {
@@ -17,6 +22,27 @@ struct HistoryView: View {
             }
         }
         .navigationTitle("History")
+        .toolbar {
+            ToolbarItem {
+                Button(role: .destructive) { confirmPurge = true } label: {
+                    Label("Delete Everything…", systemImage: "trash")
+                }
+                .help("Move every _duplicates and _cleanup folder to the Trash and clear this history.")
+                .disabled(model.runs.isEmpty || model.operation != nil)
+            }
+        }
+        .confirmationDialog(
+            liveFiles > 0 ? "Delete \(liveFiles) moved files and clear the history?" : "Clear the history?",
+            isPresented: $confirmPurge
+        ) {
+            Button(liveFiles > 0 ? "Move \(Format.bytes(liveBytes)) to Trash" : "Clear History", role: .destructive) {
+                model.purgeHistory()
+            }
+        } message: {
+            Text(liveFiles > 0
+                 ? "The _duplicates and _cleanup folders go to the Trash and these runs can no longer be undone here. Until you empty the Trash you can still get files back from it. pCloud keeps its own trash too."
+                 : "Every run here was already undone; only the list is cleared.")
+        }
         .task { await model.loadRuns() }
         .confirmationDialog(
             "Undo \(pendingUndo?.isCleanup == true ? "cleanup" : "merge") \(pendingUndo?.id ?? "")?",

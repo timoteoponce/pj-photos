@@ -78,14 +78,18 @@ final class AppModel {
             report(error)
             return
         }
+        // Development aid: `-debugNotice "text"` shows the notice bar at launch.
+        notice = UserDefaults.standard.string(forKey: "debugNotice")
         await refreshAll()
     }
 
+    /// Loads every section at once, so a slow one never holds up the others.
     func refreshAll() async {
-        await refreshStatus()
-        await loadGroups()
-        await loadCleanup()
-        await loadRuns()
+        async let status: Void = refreshStatus()
+        async let groups: Void = loadGroups()
+        async let cleanup: Void = loadCleanup()
+        async let runs: Void = loadRuns()
+        _ = await (status, groups, cleanup, runs)
     }
 
     func refreshStatus() async {
@@ -164,6 +168,22 @@ final class AppModel {
             model.notice = "Restored \(r.restored) file\(r.restored == 1 ? "" : "s")"
             if let first = r.skipped.first {
                 model.errorMessage = "Could not restore \(first.path): \(first.reason)"
+            }
+        }
+    }
+
+    func purgeHistory() {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        runOperation("Moving to Trash") {
+            try lib.purgeHistory(listener: relay)
+        } done: { model, r in
+            model.notice = r.files > 0
+                ? "Moved \(r.files) file\(r.files == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to the Trash · history cleared"
+                : "History cleared"
+            if let first = r.failed.first {
+                model.errorMessage = "Some runs were kept:\n\(first.path): \(first.reason)"
+                    + (r.failed.count > 1 ? "\n…and \(r.failed.count - 1) more" : "")
             }
         }
     }

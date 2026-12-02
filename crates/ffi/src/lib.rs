@@ -274,6 +274,14 @@ pub struct UndoResult {
     pub skipped: Vec<SkippedFile>,
 }
 
+#[derive(uniffi::Record)]
+pub struct PurgeResult {
+    pub runs: u64,
+    pub files: u64,
+    pub bytes: i64,
+    pub failed: Vec<SkippedFile>,
+}
+
 // ---------- the library ----------
 
 #[derive(uniffi::Object)]
@@ -510,6 +518,19 @@ impl Library {
         let _busy = self.exclusive()?;
         let r = actions::undo(&self.db()?, &self.cfg().library_root, &run_id, &Bridge::new(listener))?;
         Ok(UndoResult { restored: r.restored, skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect() })
+    }
+
+    /// "Delete everything": send all run folders to the system Trash and
+    /// clear the history (no undo afterwards).
+    pub fn purge_history(&self, listener: Arc<dyn ProgressListener>) -> R<PurgeResult> {
+        let _busy = self.exclusive()?;
+        let r = actions::purge(&self.db()?, &self.cfg().library_root, &Bridge::new(listener))?;
+        Ok(PurgeResult {
+            runs: r.runs,
+            files: r.files,
+            bytes: r.bytes,
+            failed: r.failed.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
+        })
     }
 
     /// Check quality of photos not checked yet (normally done by `scan`).

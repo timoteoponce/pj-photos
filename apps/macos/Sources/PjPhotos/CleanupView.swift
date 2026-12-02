@@ -18,6 +18,7 @@ struct CleanupView: View {
     }
     /// Only what's on screen is ever acted on.
     private var selectedVisible: [CleanupItem] { visible.filter { selection.contains($0.id) } }
+    private var allSelected: Bool { !visible.isEmpty && visible.allSatisfy { selection.contains($0.id) } }
     private var selectedBytes: Int64 { selectedVisible.reduce(0) { $0 + $1.size } }
 
     var body: some View {
@@ -35,6 +36,14 @@ struct CleanupView: View {
         .toolbar {
             ToolbarItemGroup {
                 Button { Task { await model.loadCleanup() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                Button {
+                    if allSelected { selection.removeAll() } else { selection.formUnion(visible.map(\.id)) }
+                } label: {
+                    Label(allSelected ? "Select None" : "Select All", systemImage: allSelected ? "circle" : "checkmark.circle")
+                }
+                .keyboardShortcut("a", modifiers: .command)
+                .help(filter == nil ? "Select every suggestion (⌘A)" : "Select everything in this category (⌘A)")
+                .disabled(visible.isEmpty)
                 Button { confirmMove = true } label: { Label("Move to Cleanup…", systemImage: "tray.and.arrow.down") }
                     .help("Move the selected photos to the _cleanup folder (⌘⌫). Undo from History.")
                     .disabled(selectedVisible.isEmpty || model.operation != nil)

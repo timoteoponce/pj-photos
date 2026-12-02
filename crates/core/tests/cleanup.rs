@@ -101,3 +101,42 @@ fn suggest_move_undo_keep() {
     quality::keep(&db, &hashes).unwrap();
     assert!(quality::suggestions(&db).unwrap().is_empty());
 }
+
+#[test]
+fn purge_trashes_run_folders_and_clears_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, data, bin) = (tmp.path().join("lib"), tmp.path().join("data"), tmp.path().join("trash"));
+    save(&photo(), &root.join("2021-trip/IMG_0001.JPG"));
+    save(&flyer(), &root.join("2021-trip/IMG-20210101-WA0007.jpg"));
+    save(&DynamicImage::ImageRgb8(RgbImage::from_pixel(800, 600, Rgb([2, 2, 2]))), &root.join("2021-trip/IMG_0002.JPG"));
+    let db = Db::open(&data.join("library.sqlite")).unwrap();
+    scan(&db, &root, &data);
+    quality::analyze(&db, &thumbs(&data), &AtomicBool::new(false), &NoProgress).unwrap();
+    let s = quality::suggestions(&db).unwrap();
+    let pick = |k: JunkKind| s.iter().filter(|x| x.verdict.kind == k).collect::<Vec<_>>();
+
+    // One run undone, one still holding the black frame.
+    let undone = actions::apply_for(&db, &root, &quality::plan(&pick(JunkKind::Graphic)), Purpose::Cleanup, &NoProgress).unwrap();
+    actions::undo(&db, &root, &undone.run_id, &NoProgress).unwrap();
+    let kept = actions::apply_for(&db, &root, &quality::plan(&pick(JunkKind::Accidental)), Purpose::Cleanup, &NoProgress).unwrap();
+    assert_eq!(actions::runs(&db).unwrap().len(), 2);
+
+    std::fs::create_dir_all(&bin).unwrap();
+    let dispose = |p: &std::path::Path| -> anyhow::Result<()> {
+        std::fs::rename(p, bin.join(p.file_name().unwrap()))?;
+        Ok(())
+    };
+    let r = actions::purge_with(&db, &root, &NoProgress, &dispose).unwrap();
+    assert_eq!((r.runs, r.files), (2, 1), "{r:?}");
+    assert!(r.failed.is_empty());
+
+    assert!(actions::runs(&db).unwrap().is_empty());
+    assert!(!root.join("_cleanup").exists(), "empty _cleanup folder removed");
+    assert!(bin.join(&kept.run_id).join("2021-trip/IMG_0002.JPG").is_file(), "moved file is in the trash");
+    assert!(root.join("2021-trip/IMG-20210101-WA0007.jpg").is_file(), "undone run's file untouched");
+    assert!(root.join("2021-trip/IMG_0001.JPG").is_file());
+    // The index forgets the trashed file; a rescan finds nothing new or missing.
+    scan(&db, &root, &data);
+    assert_eq!(db.stats().unwrap().total, 2);
+    assert_eq!(db.stats().unwrap().missing, 0);
+}

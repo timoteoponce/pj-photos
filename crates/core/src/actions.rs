@@ -1,7 +1,8 @@
 //! Moving photos out of the way, undoably: extra duplicate copies go to
 //! `<library>/_duplicates/<run>/<original path>`, unwanted photos (blurry,
 //! screenshots, ads…) to `<library>/_cleanup/<run>/<original path>`. Every
-//! run is recorded so it can be undone. Nothing is ever deleted by this module.
+//! run is recorded so it can be undone. Nothing is deleted outright: `purge`
+//! ("delete everything") sends the run folders to the system Trash.
 //!
 //! On pCloud the move is a rename inside the drive, i.e. a server-side move:
 //! no data is re-uploaded.
@@ -290,6 +291,82 @@ pub fn runs(db: &Db) -> Result<Vec<RunInfo>> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(v)
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct PurgeReport {
+    /// History entries cleared.
+    pub runs: u64,
+    /// Moved files sent to the Trash with their run folders.
+    pub files: u64,
+    pub bytes: i64,
+    /// (folder, reason) for run folders that could not be trashed; their
+    /// history entries are kept so nothing is forgotten.
+    pub failed: Vec<(String, String)>,
+}
+
+/// "Delete everything": send every run folder (`_duplicates/<run>`,
+/// `_cleanup/<run>`) to the system Trash, forget the moved files, and clear the
+/// history. Runs that were already undone just lose their history entry. The
+/// files stay recoverable from the Trash until it's emptied, but these runs
+/// can no longer be undone from the app.
+pub fn purge(db: &Db, root: &Path, progress: &dyn Progress) -> Result<PurgeReport> {
+    purge_with(db, root, progress, &trash_dir)
+}
+
+/// `purge` with a custom way of disposing of a run folder (tests).
+pub fn purge_with(db: &Db, root: &Path, progress: &dyn Progress, dispose: &dyn Fn(&Path) -> Result<()>) -> Result<PurgeReport> {
+    let all = runs(db)?;
+    let mut report = PurgeReport::default();
+    progress.phase("Moving to Trash", Some(all.len() as u64));
+    for run in all {
+        progress.inc(1);
+        // Only ever touch our own folders inside the library.
+        let dir = run.folder.split('/').next().unwrap_or("");
+        if !MANAGED_DIRS.contains(&dir) || run.id.is_empty() || run.id.contains(['/', '\\']) || run.id.contains("..") {
+            report.failed.push((run.folder.clone(), "not a folder this app manages".into()));
+            continue;
+        }
+        let run_dir = root.join(dir).join(&run.id);
+        if run_dir.exists() {
+            if let Err(e) = dispose(&run_dir) {
+                report.failed.push((run.folder.clone(), format!("{e:#}")));
+                continue;
+            }
+        }
+        let (files, bytes): (i64, i64) =
+            db.conn.query_row("SELECT COUNT(*), COALESCE(SUM(size),0) FROM photos WHERE quarantine_run=?1", [&run.id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        let tx = db.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM photo_quality WHERE photo_id IN (SELECT id FROM photos WHERE quarantine_run=?1)", [&run.id])?;
+        tx.execute("DELETE FROM photos WHERE quarantine_run=?1", [&run.id])?;
+        tx.execute("DELETE FROM dupe_runs WHERE id=?1", [&run.id])?;
+        tx.commit()?;
+        report.runs += 1;
+        report.files += files as u64;
+        report.bytes += bytes;
+    }
+    // Drop the now-empty _duplicates / _cleanup folders themselves.
+    for d in MANAGED_DIRS {
+        let _ = std::fs::remove_dir(root.join(d));
+    }
+    Ok(report)
+}
+
+fn trash_dir(path: &Path) -> Result<()> {
+    let ctx = {
+        #[allow(unused_mut)]
+        let mut ctx = trash::TrashContext::default();
+        #[cfg(target_os = "macos")]
+        {
+            // Plain NSFileManager: no Finder automation permission prompt.
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            ctx.set_delete_method(DeleteMethod::NsFileManager);
+        }
+        ctx
+    };
+    ctx.delete(path).with_context(|| format!("moving {} to the Trash", path.display()))
 }
 
 fn remove_empty_dirs(dir: &Path) {

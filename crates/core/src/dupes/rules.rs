@@ -1,4 +1,4 @@
-use super::bktree::BkTree;
+use super::hamming::HammingIndex;
 use super::keeper::better;
 use super::{DupKind, DupeOptions, Group, PhotoInfo};
 use crate::db::DATE_FMT;
@@ -43,7 +43,9 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
     for (_, idxs) in stems {
         let raws: Vec<usize> = idxs.iter().copied().filter(|&i| photos[i].kind == "raw").collect();
         let jpgs: Vec<usize> = idxs.iter().copied().filter(|&i| photos[i].kind == "image").collect();
-        let Some(&jpg) = jpgs.iter().max_by(|&&a, &&b| better(&photos[a], &photos[b])) else { continue };
+        let Some(&jpg) = jpgs.iter().max_by(|&&a, &&b| better(&photos[a], &photos[b])) else {
+            continue;
+        };
         let same_shot: Vec<usize> = raws
             .into_iter()
             .filter(|&r| match (photos[r].taken_at.as_deref(), photos[jpg].taken_at.as_deref()) {
@@ -67,14 +69,14 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
     // 3. Re-shares: a smaller or metadata-stripped copy of the same picture.
     let candidates: Vec<usize> =
         reps.iter().copied().filter(|i| !consumed.contains(i) && photos[*i].phash.is_some() && photos[*i].kind != "video").collect();
-    let mut tree = BkTree::new();
-    for (k, &i) in candidates.iter().enumerate() {
-        tree.insert(photos[i].phash.unwrap(), k);
+    let mut index = HammingIndex::new(opts.reshare_max_distance);
+    for &i in &candidates {
+        index.insert(photos[i].phash.unwrap());
     }
     let mut uf = UnionFind::new(candidates.len());
     for (k, &i) in candidates.iter().enumerate() {
-        for (k2, _d) in tree.find(photos[i].phash.unwrap(), opts.reshare_max_distance) {
-            if k2 > k && is_reshare_pair(&photos[i], &photos[candidates[k2]]) {
+        for k2 in index.later_neighbours(k) {
+            if is_reshare_pair(&photos[i], &photos[candidates[k2]]) {
                 uf.union(k, k2);
             }
         }
@@ -112,8 +114,10 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
         let mut run: Vec<usize> = Vec::new();
         let flush = |run: &mut Vec<usize>, groups: &mut Vec<Group>| {
             if run.len() > 1 {
-                let sharp: Vec<(usize, f64)> =
-                    run.iter().map(|&i| (i, thumbs.and_then(|t| sharpness(t, &photos[i].hash)).unwrap_or(0.0))).collect();
+                let sharp: Vec<(usize, f64)> = run
+                    .iter()
+                    .map(|&i| (i, photos[i].sharpness.or_else(|| thumbs.and_then(|t| sharpness(t, &photos[i].hash))).unwrap_or(0.0)))
+                    .collect();
                 let keeper = sharp.iter().max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| better(&photos[a.0], &photos[b.0]))).unwrap().0;
                 let n = run.len();
                 groups.push(make_group(
@@ -284,6 +288,7 @@ mod tests {
             camera_model: cam.then(|| "PowerShot G7 X Mark II".into()),
             camera_serial: cam.then(|| "1".into()),
             first_seen: "2026-01-01T00:00:00Z".into(),
+            sharpness: None,
         }
     }
 
