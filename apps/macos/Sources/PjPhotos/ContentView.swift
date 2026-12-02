@@ -7,7 +7,7 @@ struct ContentView: View {
     @State private var selection: SidebarItem? =
         UserDefaults.standard.string(forKey: "startSection").flatMap { s in
             SidebarItem.allCases.first { $0.rawValue.lowercased().hasPrefix(s.lowercased()) }
-        } ?? .library
+        } ?? .photos
 
     var body: some View {
         @Bindable var model = model
@@ -21,7 +21,8 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 Group {
-                    switch selection ?? .library {
+                    switch selection ?? .photos {
+                    case .photos: PhotosView()
                     case .library: LibraryView()
                     case .duplicates: DuplicatesView()
                     case .cleanup: CleanupView()
@@ -33,7 +34,7 @@ struct ContentView: View {
                 // always takes the window's space instead of growing past it.
                 .frame(minWidth: 400, idealWidth: 900, maxWidth: .infinity,
                        minHeight: 300, idealHeight: 560, maxHeight: .infinity)
-                .debugSize("detail-\((selection ?? .library).rawValue)")
+                .debugSize("detail-\((selection ?? .photos).rawValue)")
                 // Progress / notice bar sits below the section, not over it,
                 // so it never hides a section's own bottom buttons.
                 if let op = model.operation {

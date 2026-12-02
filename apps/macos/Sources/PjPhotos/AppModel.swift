@@ -3,6 +3,7 @@ import Observation
 import PjPhotosCore
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
+    case photos = "Photos"
     case library = "Library"
     case duplicates = "Duplicates"
     case cleanup = "Cleanup"
@@ -11,7 +12,8 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .library: "photo.stack"
+        case .photos: "photo.on.rectangle.angled"
+        case .library: "externaldrive"
         case .duplicates: "square.on.square"
         case .cleanup: "sparkles"
         case .history: "clock.arrow.circlepath"
@@ -63,6 +65,9 @@ final class AppModel {
     var groups: [DuplicateGroup] = []
     var runs: [MergeRun] = []
     var cleanupItems: [CleanupItem] = []
+    /// Everything in the library for the viewer, newest first.
+    var items: [MediaItem] = []
+    var loadingItems = false
     var operation: OperationProgress?
     var loadingGroups = false
     /// Shown as an alert.
@@ -89,7 +94,8 @@ final class AppModel {
         async let groups: Void = loadGroups()
         async let cleanup: Void = loadCleanup()
         async let runs: Void = loadRuns()
-        _ = await (status, groups, cleanup, runs)
+        async let items: Void = loadItems()
+        _ = await (status, groups, cleanup, runs, items)
     }
 
     func refreshStatus() async {
@@ -110,6 +116,13 @@ final class AppModel {
     func loadCleanup() async {
         guard let lib = library else { return }
         do { cleanupItems = try await background { try lib.cleanupItems() } } catch { report(error) }
+    }
+
+    func loadItems() async {
+        guard let lib = library else { return }
+        loadingItems = true
+        defer { loadingItems = false }
+        do { items = try await background { try lib.libraryItems() } } catch { report(error) }
     }
 
     func loadRuns() async {
@@ -138,6 +151,7 @@ final class AppModel {
             if s.errors > 0 { parts.append("\(s.errors) failed") }
             if s.vanished > 0 { parts.append("\(s.vanished) gone") }
             if s.qualityChecked > 0 { parts.append("\(s.qualityChecked) quality-checked") }
+            if s.videoPosters > 0 { parts.append("\(s.videoPosters) video thumbnails") }
             model.notice = (s.cancelled ? "Scan stopped — " : "Scan finished — ") + parts.joined(separator: ", ")
         }
     }
@@ -303,6 +317,13 @@ enum Format {
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         guard let d = f.date(from: s) else { return s }
         return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// 75.4 → "1:15", 3725 → "1:02:05"
+    static func duration(_ secs: Double?) -> String? {
+        guard let secs, secs > 0 else { return nil }
+        let t = Int(secs.rounded())
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
     }
 
     static func dimensions(_ w: UInt32?, _ h: UInt32?) -> String? {

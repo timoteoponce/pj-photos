@@ -92,6 +92,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE dupe_runs ADD COLUMN dir TEXT NOT NULL DEFAULT '_duplicates';
     ALTER TABLE dupe_runs ADD COLUMN purpose TEXT NOT NULL DEFAULT 'duplicates';
     "#,
+    // v4: video posters and duration (has_thumb = -1: poster failed, retried when the file changes)
+    r#"
+    ALTER TABLE photos ADD COLUMN duration REAL;
+    "#,
 ];
 
 pub struct Db {

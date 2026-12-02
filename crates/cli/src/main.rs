@@ -5,8 +5,8 @@ use pj_photos_core::actions;
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::quality::{self, JunkKind, Suggestion};
 use pj_photos_core::scan::{ScanOptions, Scanner};
-use pj_photos_core::snapshot;
 use pj_photos_core::thumbs::ThumbStore;
+use pj_photos_core::{snapshot, video};
 use pj_photos_core::{AppPaths, Config, Db, Progress};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,6 +196,18 @@ fn main() -> Result<()> {
             }
             if !walk_only && !r.cancelled {
                 let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
+                let v = video::backfill(
+                    &db,
+                    &config.library_root,
+                    &thumbs,
+                    &video::SystemPosters,
+                    config.thumb_size,
+                    &cancel,
+                    &TermProgress::default(),
+                )?;
+                if v.done + v.failed > 0 {
+                    println!("Video thumbnails: {} made, {} failed.", v.done, v.failed);
+                }
                 let q = quality::analyze(&db, &thumbs, &cancel, &TermProgress::default())?;
                 if q.analyzed > 0 {
                     let n = quality::suggestions(&db)?.len();

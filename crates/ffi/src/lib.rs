@@ -10,7 +10,7 @@ use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::thumbs::ThumbStore;
-use pj_photos_core::{snapshot, AppPaths, Config, Db, Progress};
+use pj_photos_core::{browse, snapshot, video, AppPaths, Config, Db, Progress};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,6 +141,26 @@ pub struct ScanSummary {
     pub snapshot_saved: bool,
     /// Photos whose quality was checked after indexing.
     pub quality_checked: u64,
+    /// Videos that got a poster thumbnail.
+    pub video_posters: u64,
+}
+
+/// One photo or video in the viewer.
+#[derive(uniffi::Record)]
+pub struct MediaItem {
+    pub id: i64,
+    pub rel_path: String,
+    pub abs_path: String,
+    pub thumb_path: Option<String>,
+    pub is_video: bool,
+    pub size: i64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Local time, `YYYY-MM-DDTHH:MM:SS`.
+    pub taken_at: Option<String>,
+    /// True when the date is only the file's modification time.
+    pub date_is_guess: bool,
+    pub duration: Option<f64>,
 }
 
 #[derive(uniffi::Enum, Clone, Copy, PartialEq, Eq)]
@@ -398,11 +418,14 @@ impl Library {
         let scanner = Scanner { db: &db, config: &cfg, thumbs: self.thumbs(), cancel: self.cancel.clone() };
         let r = scanner.run(&ScanOptions { retry_errors, ..Default::default() }, &bridge)?;
         let mut quality_checked = 0;
+        let mut video_posters = 0;
         if !r.cancelled {
+            video_posters =
+                video::backfill(&db, &cfg.library_root, &self.thumbs(), &video::SystemPosters, cfg.thumb_size, &self.cancel, &bridge)?.done;
             quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, &bridge)?.analyzed;
         }
         let mut snapshot_saved = false;
-        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0) {
+        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0 || video_posters > 0) {
             match snapshot::save(&db, &self.paths, &cfg.library_root, &bridge) {
                 Ok(_) => snapshot_saved = true,
                 Err(e) => bridge.message(&format!("Could not save the index copy: {e:#}")),
@@ -418,7 +441,31 @@ impl Library {
             cancelled: r.cancelled,
             snapshot_saved,
             quality_checked,
+            video_posters,
         })
+    }
+
+    /// Everything in the library for the viewer, newest first.
+    pub fn library_items(&self) -> R<Vec<MediaItem>> {
+        let db = self.db()?;
+        let root = self.cfg().library_root;
+        let thumbs = self.thumbs();
+        Ok(browse::items(&db)?
+            .into_iter()
+            .map(|i| MediaItem {
+                id: i.id,
+                abs_path: root.join(&i.rel_path).to_string_lossy().into(),
+                thumb_path: i.hash.as_deref().filter(|_| i.has_thumb).map(|h| thumbs.path_for(h).to_string_lossy().into()),
+                is_video: i.kind == "video",
+                rel_path: i.rel_path,
+                size: i.size,
+                width: i.width,
+                height: i.height,
+                taken_at: i.taken_at,
+                date_is_guess: i.taken_at_source.as_deref() == Some("mtime"),
+                duration: i.duration,
+            })
+            .collect())
     }
 
     /// Ask the running operation to stop soon (work done so far is kept).

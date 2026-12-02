@@ -6,6 +6,7 @@
 //! library itself.
 
 pub mod actions;
+pub mod browse;
 pub mod config;
 pub mod db;
 pub mod decode;
@@ -19,6 +20,7 @@ pub mod quality;
 pub mod scan;
 pub mod snapshot;
 pub mod thumbs;
+pub mod video;
 
 pub use config::{AppPaths, Config};
 pub use db::Db;

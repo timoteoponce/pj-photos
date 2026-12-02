@@ -32,6 +32,9 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
 
 ### macOS app
 
+- **Photos:** the whole library as a grid, by month or by folder, newest first. Search by folder or file
+  name, show photos and/or videos, resize the thumbnails. Double-click (or space) opens Quick Look:
+  full size, plays videos, ←/→ to go through the rest.
 - **Library:** where the library is (and whether it's reachable), indexing progress, what's left to
   index, files that failed, and Scan / Retry / Stop with a live progress bar.
 - **Duplicates:** groups filtered by kind, side-by-side cards with thumbnails, the suggested copy to
@@ -39,7 +42,8 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
   ⌘↩ merges the current group and moves on to the next one. "Not Duplicates" hides a group for good.
   "Merge All Safe…" handles every exact copy, RAW+JPEG pair and re-share at once; bursts always
   need your review.
-- **Merge History:** every merge, with Undo.
+- **Cleanup:** blurry photos and junk, by category, with Select All, Keep and Move to Cleanup.
+- **History:** every merge and cleanup, with Undo, and "Delete Everything…" (to the Trash).
 
 ## Usage
 
@@ -118,6 +122,10 @@ so only files changed since then are read again.
    - a date from the file name for WhatsApp and phone images without EXIF, otherwise the file time
    - a thumbnail, using the JPEG embedded in CR2 files
    - pHash/dHash fingerprints (find look-alikes)
+3. **Videos** get a poster thumbnail, size, duration and (if the date was only a file-time guess) the
+   recorded date. Metadata is read from the MP4/MOV container directly; the poster frame comes from
+   ffmpeg when installed, otherwise macOS Quick Look.
+4. **Quality check** for the Cleanup suggestions (local thumbnails only).
 
 pCloud notes: the first scan downloads every file (~174 GB), so run it overnight. Read errors are retried.
 If the drive disconnects mid-scan, the scanner waits up to 30 minutes for it to come back, then stops
