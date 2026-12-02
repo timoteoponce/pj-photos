@@ -37,6 +37,12 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
   full size, plays videos, ←/→ to go through the rest.
   Select with click, ⌘-click, shift-click, a section's "Select" or ⌘A; ⌘⌫ (or right-click → Delete)
   moves the selection to **Recently Deleted**.
+- **Import:** plug in a camera card (anything with a `DCIM` folder) and the app switches here and
+  reads it: new photos are pre-selected, ones already in the library are hidden (or shown dimmed).
+  For RAW+JPEG pairs only the JPEG is imported. Import into one `YYYY-MM` folder per month or one
+  folder you name. Each copy is read back and hash-checked before it gets its name, then indexed.
+  "Remove from Card…" deletes only files with a verified, indexed copy in the library (plus RAWs
+  whose JPEG is); everything else stays. "Eject" when done.
 - **Recently Deleted:** deleted photos wait in `_deleted/` in the library. Restore some or all, or
   "Empty…" to send them to the macOS Trash.
 - **Library:** where the library is (and whether it's reachable), indexing progress, what's left to
@@ -72,6 +78,7 @@ pj-photos runs                           # past merges and cleanups
 pj-photos undo <run-id>                  # put a merge or cleanup back
 pj-photos purge [--yes]                  # send all _duplicates/_cleanup runs to the Trash, clear history
 
+pj-photos card                           # what's new on a connected camera card (read-only)
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
 ```
 

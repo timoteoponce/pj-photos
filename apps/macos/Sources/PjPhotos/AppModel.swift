@@ -1,9 +1,11 @@
+import AppKit
 import Foundation
 import Observation
 import PjPhotosCore
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case photos = "Photos"
+    case importCard = "Import"
     case library = "Library"
     case duplicates = "Duplicates"
     case cleanup = "Cleanup"
@@ -14,6 +16,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .photos: "photo.on.rectangle.angled"
+        case .importCard: "sdcard"
         case .library: "externaldrive"
         case .duplicates: "square.on.square"
         case .cleanup: "sparkles"
@@ -72,6 +75,12 @@ final class AppModel {
     /// Recently Deleted, most recently deleted first.
     var deletedItems: [MediaItem] = []
     var loadingItems = false
+    /// Mounted camera cards (volumes with a DCIM folder), polled.
+    var cards: [CardInfo] = []
+    /// The card last read, compared with the library.
+    var cardContents: CardContents?
+    /// Bumped when a card is plugged in, so the window can switch to Import.
+    var cardArrivals = 0
     var operation: OperationProgress?
     var loadingGroups = false
     /// Shown as an alert.
@@ -89,6 +98,7 @@ final class AppModel {
         }
         // Development aid: `-debugNotice "text"` shows the notice bar at launch.
         notice = UserDefaults.standard.string(forKey: "debugNotice")
+        Task { await watchCards() }
         await refreshAll()
     }
 
@@ -100,7 +110,96 @@ final class AppModel {
         async let runs: Void = loadRuns()
         async let items: Void = loadItems()
         async let deleted: Void = loadDeleted()
-        _ = await (status, groups, cleanup, runs, items, deleted)
+        async let card: Void = loadCard()
+        _ = await (status, groups, cleanup, runs, items, deleted, card)
+    }
+
+    // MARK: camera cards
+
+    /// Polls for cards every few seconds (works the same on every OS, unlike mount notifications).
+    private func watchCards() async {
+        guard let lib = library else { return }
+        while !Task.isCancelled {
+            let now = (try? await background { lib.cards() }) ?? cards
+            if now != cards {
+                let added = now.filter { c in !cards.contains { $0.path == c.path } }
+                cards = now
+                if let first = added.first {
+                    cardArrivals += 1
+                    notice = "Camera card “\(first.name)” connected"
+                }
+                if let shown = cardContents, !now.contains(where: { $0.path == shown.card.path }) {
+                    cardContents = nil
+                }
+            }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    func loadCard() async {
+        guard let lib = library else { return }
+        do { cardContents = try await background { try lib.cardContents() } } catch { report(error) }
+    }
+
+    func readCard(_ card: CardInfo) {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        let path = card.path
+        runOperation("Reading “\(card.name)”") {
+            try lib.readCard(path: path, listener: relay)
+        } done: { model, c in
+            model.cardContents = c
+        }
+    }
+
+    /// `folder`: a folder name, or empty for one YYYY-MM folder per month.
+    func importFromCard(_ ids: [UInt32], folder: String) {
+        guard let lib = library, !ids.isEmpty else { return }
+        let relay = makeRelay()
+        runOperation("Importing \(ids.count) item\(ids.count == 1 ? "" : "s")") {
+            try lib.importCard(ids: ids, folder: folder, listener: relay)
+        } done: { model, r in
+            var text = "Imported \(r.imported) item\(r.imported == 1 ? "" : "s") (\(Format.bytes(r.bytes)))"
+            if !r.folders.isEmpty { text += " into \(r.folders.joined(separator: ", "))" }
+            if r.already > 0 { text += " · \(r.already) already in the library" }
+            if r.cancelled { text = "Import stopped — " + text }
+            model.notice = text
+            if let first = r.failed.first {
+                model.errorMessage = "\(r.failed.count) file\(r.failed.count == 1 ? " was" : "s were") not imported:\n\(first.path): \(first.reason)"
+                    + (r.failed.count > 1 ? "\n…and \(r.failed.count - 1) more" : "")
+            } else if r.indexErrors > 0 {
+                model.errorMessage = "\(r.indexErrors) imported file\(r.indexErrors == 1 ? "" : "s") could not be read by the library scan. "
+                    + "They were copied, but stay on the card when you remove imported files."
+            }
+        }
+    }
+
+    func clearCard() {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        runOperation("Removing imported files from the card") {
+            try lib.clearCard(listener: relay)
+        } done: { model, r in
+            model.notice = "Removed \(r.removed) file\(r.removed == 1 ? "" : "s") (\(Format.bytes(r.bytes))) from the card"
+            if let first = r.failed.first {
+                model.errorMessage = "Some files stayed on the card:\n\(first.path): \(first.reason)"
+                    + (r.failed.count > 1 ? "\n…and \(r.failed.count - 1) more" : "")
+            }
+        }
+    }
+
+    func eject(_ card: CardInfo) {
+        let url = URL(fileURLWithPath: card.path)
+        Task {
+            do {
+                try await background { try NSWorkspace.shared.unmountAndEjectDevice(at: url) }
+                cards.removeAll { $0.path == card.path }
+                if cardContents?.card.path == card.path { cardContents = nil }
+                notice = "Ejected “\(card.name)”. You can remove it now."
+            } catch {
+                errorMessage = "Couldn't eject “\(card.name)”: \(error.localizedDescription)"
+            }
+        }
     }
 
     func refreshStatus() async {

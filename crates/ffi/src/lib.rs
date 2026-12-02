@@ -6,6 +6,7 @@
 //! are blocking: the UI runs them off the main thread.
 
 use pj_photos_core::actions;
+use pj_photos_core::card::{self, CardScan};
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
@@ -323,6 +324,70 @@ pub struct PurgeResult {
     pub failed: Vec<SkippedFile>,
 }
 
+/// A mounted camera card (a volume with a DCIM folder).
+#[derive(uniffi::Record, Clone, PartialEq)]
+pub struct CardInfo {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, PartialEq)]
+pub enum CardStatus {
+    New,
+    InLibrary,
+    /// RAW whose same-named JPEG is imported instead.
+    RawWithJpeg,
+    Unreadable,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct CardEntry {
+    pub id: u32,
+    pub name: String,
+    pub abs_path: String,
+    pub is_video: bool,
+    pub is_raw: bool,
+    pub size: i64,
+    pub taken_at: Option<String>,
+    pub status: CardStatus,
+    /// Where the library has it (InLibrary).
+    pub library_path: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct CardContents {
+    pub card: CardInfo,
+    /// Files still on the card.
+    pub files: Vec<CardEntry>,
+    /// Capture months of files not in the library yet, oldest first (YYYY-MM).
+    pub new_months: Vec<String>,
+    /// Files that can leave the card: in the library, or a RAW whose JPEG is.
+    pub removable: u64,
+    pub removable_bytes: i64,
+    /// Of those, RAW files that were not imported (their JPEG was).
+    pub removable_raw: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ImportResult {
+    pub imported: u64,
+    pub bytes: i64,
+    pub already: u64,
+    pub folders: Vec<String>,
+    pub failed: Vec<SkippedFile>,
+    pub cancelled: bool,
+    /// Imported files the library scan afterwards could not index.
+    pub index_errors: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ClearResult {
+    pub removed: u64,
+    pub bytes: i64,
+    pub failed: Vec<SkippedFile>,
+}
+
 // ---------- the library ----------
 
 #[derive(uniffi::Object)]
@@ -331,6 +396,8 @@ pub struct Library {
     config: Mutex<Config>,
     cancel: Arc<AtomicBool>,
     busy: AtomicBool,
+    /// The card last read with `read_card`.
+    card: Mutex<Option<CardScan>>,
 }
 
 impl Library {
@@ -354,6 +421,84 @@ impl Library {
                 deleted_at: i.deleted_at,
             })
             .collect()
+    }
+
+    /// Scan + video posters + quality + index copy. The caller holds `exclusive()`.
+    fn scan_locked(&self, retry_errors: bool, bridge: &Bridge) -> R<ScanSummary> {
+        let cfg = self.cfg();
+        if snapshot::can_restore(&self.paths, &cfg.library_root) {
+            snapshot::restore(&self.paths, &cfg.library_root, bridge)?;
+        }
+        let db = self.db()?;
+        let scanner = Scanner { db: &db, config: &cfg, thumbs: self.thumbs(), cancel: self.cancel.clone() };
+        let r = scanner.run(&ScanOptions { retry_errors, ..Default::default() }, bridge)?;
+        let mut quality_checked = 0;
+        let mut video_posters = 0;
+        if !r.cancelled {
+            video_posters =
+                video::backfill(&db, &cfg.library_root, &self.thumbs(), &video::SystemPosters, cfg.thumb_size, &self.cancel, bridge)?.done;
+            quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, bridge)?.analyzed;
+        }
+        let mut snapshot_saved = false;
+        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0 || video_posters > 0) {
+            match snapshot::save(&db, &self.paths, &cfg.library_root, bridge) {
+                Ok(_) => snapshot_saved = true,
+                Err(e) => bridge.message(&format!("Could not save the index copy: {e:#}")),
+            }
+        }
+        Ok(ScanSummary {
+            seen: r.seen,
+            new_files: r.new,
+            changed: r.changed,
+            vanished: r.vanished,
+            indexed: r.indexed,
+            errors: r.errors,
+            cancelled: r.cancelled,
+            snapshot_saved,
+            quality_checked,
+            video_posters,
+        })
+    }
+
+    fn card_contents_of(&self, db: &Db, scan: &CardScan) -> R<CardContents> {
+        let root = self.cfg().library_root;
+        let statuses = card::classify(db, &root, scan)?;
+        let removable = card::removable(scan, &statuses);
+        let files = scan
+            .files
+            .iter()
+            .zip(&statuses)
+            .enumerate()
+            .filter(|(_, (f, _))| !f.removed)
+            .map(|(i, (f, st))| CardEntry {
+                id: i as u32,
+                name: f.name.clone(),
+                abs_path: f.path.to_string_lossy().into(),
+                is_video: f.kind == pj_photos_core::media::Kind::Video,
+                is_raw: f.kind == pj_photos_core::media::Kind::Raw,
+                size: f.size as i64,
+                taken_at: f.taken_at.map(|t| t.format(pj_photos_core::db::DATE_FMT).to_string()),
+                status: match st {
+                    card::Status::New => CardStatus::New,
+                    card::Status::InLibrary(_) => CardStatus::InLibrary,
+                    card::Status::RawWithJpeg => CardStatus::RawWithJpeg,
+                    card::Status::Unreadable => CardStatus::Unreadable,
+                },
+                library_path: match st {
+                    card::Status::InLibrary(p) => Some(p.clone()),
+                    _ => None,
+                },
+                error: f.error.clone(),
+            })
+            .collect();
+        Ok(CardContents {
+            card: card_info(&scan.root),
+            files,
+            new_months: card::new_months(scan, &statuses),
+            removable_bytes: removable.iter().map(|&i| scan.files[i].size as i64).sum(),
+            removable: removable.len() as u64,
+            removable_raw: removable.iter().filter(|&&i| statuses[i] == card::Status::RawWithJpeg).count() as u64,
+        })
     }
 
     fn db(&self) -> R<Db> {
@@ -383,6 +528,17 @@ impl Library {
     }
 }
 
+fn card_info(root: &std::path::Path) -> CardInfo {
+    CardInfo {
+        path: root.to_string_lossy().into(),
+        name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()),
+    }
+}
+
+fn skipped(v: Vec<(String, String)>) -> Vec<SkippedFile> {
+    v.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect()
+}
+
 struct BusyGuard<'a>(&'a AtomicBool);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
@@ -399,7 +555,13 @@ impl Library {
         let config = Config::load(&paths)?;
         // Create/migrate the index up front so errors surface at launch.
         Db::open(&paths.db_file())?;
-        Ok(Arc::new(Self { paths, config: Mutex::new(config), cancel: Arc::new(AtomicBool::new(false)), busy: AtomicBool::new(false) }))
+        Ok(Arc::new(Self {
+            paths,
+            config: Mutex::new(config),
+            cancel: Arc::new(AtomicBool::new(false)),
+            busy: AtomicBool::new(false),
+            card: Mutex::new(None),
+        }))
     }
 
     pub fn config(&self) -> LibraryConfig {
@@ -452,40 +614,7 @@ impl Library {
     /// Blocking; call from a background task. Stop with `cancel()`.
     pub fn scan(&self, retry_errors: bool, listener: Arc<dyn ProgressListener>) -> R<ScanSummary> {
         let _busy = self.exclusive()?;
-        let cfg = self.cfg();
-        let bridge = Bridge::new(listener);
-        if snapshot::can_restore(&self.paths, &cfg.library_root) {
-            snapshot::restore(&self.paths, &cfg.library_root, &bridge)?;
-        }
-        let db = self.db()?;
-        let scanner = Scanner { db: &db, config: &cfg, thumbs: self.thumbs(), cancel: self.cancel.clone() };
-        let r = scanner.run(&ScanOptions { retry_errors, ..Default::default() }, &bridge)?;
-        let mut quality_checked = 0;
-        let mut video_posters = 0;
-        if !r.cancelled {
-            video_posters =
-                video::backfill(&db, &cfg.library_root, &self.thumbs(), &video::SystemPosters, cfg.thumb_size, &self.cancel, &bridge)?.done;
-            quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, &bridge)?.analyzed;
-        }
-        let mut snapshot_saved = false;
-        if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0 || video_posters > 0) {
-            match snapshot::save(&db, &self.paths, &cfg.library_root, &bridge) {
-                Ok(_) => snapshot_saved = true,
-                Err(e) => bridge.message(&format!("Could not save the index copy: {e:#}")),
-            }
-        }
-        Ok(ScanSummary {
-            seen: r.seen,
-            new_files: r.new,
-            changed: r.changed,
-            vanished: r.vanished,
-            indexed: r.indexed,
-            errors: r.errors,
-            cancelled: r.cancelled,
-            snapshot_saved,
-            quality_checked,
-            video_posters,
-        })
+        self.scan_locked(retry_errors, &Bridge::new(listener))
     }
 
     /// Everything in the library for the viewer, newest first.
@@ -531,6 +660,68 @@ impl Library {
             bytes: r.bytes,
             failed: r.failed.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
         })
+    }
+
+    // ----- camera cards -----
+
+    /// Mounted volumes with a DCIM folder. Cheap: poll it every few seconds.
+    pub fn cards(&self) -> Vec<CardInfo> {
+        card::find_cards().iter().map(|c| card_info(&c.root)).collect()
+    }
+
+    /// Read every file on the card (hash + date) and compare with the library.
+    pub fn read_card(&self, path: String, listener: Arc<dyn ProgressListener>) -> R<CardContents> {
+        let _busy = self.exclusive()?;
+        let scan = card::read_card(std::path::Path::new(&path), 4, &self.cancel, &Bridge::new(listener))?;
+        let contents = self.card_contents_of(&self.db()?, &scan)?;
+        *self.card.lock().unwrap() = Some(scan);
+        Ok(contents)
+    }
+
+    /// The card read last, re-compared with the library (no card reads).
+    /// `None` when nothing was read or the card is gone.
+    pub fn card_contents(&self) -> R<Option<CardContents>> {
+        let scan = self.card.lock().unwrap().clone();
+        match scan {
+            Some(s) if s.root.join("DCIM").is_dir() => Ok(Some(self.card_contents_of(&self.db()?, &s)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Copy these card files into the library, then index them.
+    /// `folder`: a folder name, or empty for one `YYYY-MM` folder per month.
+    pub fn import_card(&self, ids: Vec<u32>, folder: String, listener: Arc<dyn ProgressListener>) -> R<ImportResult> {
+        let _busy = self.exclusive()?;
+        let scan = self.card.lock().unwrap().clone().ok_or_else(|| PjError::Failed { message: "read the card first".into() })?;
+        let bridge = Bridge::new(listener);
+        let target = if folder.trim().is_empty() { card::Folder::ByMonth } else { card::Folder::One(folder) };
+        let picks: Vec<usize> = ids.into_iter().map(|i| i as usize).collect();
+        let r = card::import(&self.db()?, &self.cfg().library_root, &scan, &picks, &target, &self.cancel, &bridge)?;
+        let mut index_errors = 0;
+        if r.imported > 0 {
+            // Index even if the copy was stopped part-way: what's copied is in the library.
+            self.cancel.store(false, Ordering::SeqCst);
+            index_errors = self.scan_locked(false, &bridge)?.errors;
+        }
+        Ok(ImportResult {
+            imported: r.imported,
+            bytes: r.bytes as i64,
+            already: r.already,
+            folders: r.folders,
+            failed: skipped(r.failed),
+            cancelled: r.cancelled,
+            index_errors,
+        })
+    }
+
+    /// Delete from the card every file whose content is verified in the
+    /// library (and RAWs whose JPEG is). Everything else stays.
+    pub fn clear_card(&self, listener: Arc<dyn ProgressListener>) -> R<ClearResult> {
+        let _busy = self.exclusive()?;
+        let mut guard = self.card.lock().unwrap();
+        let scan = guard.as_mut().ok_or_else(|| PjError::Failed { message: "read the card first".into() })?;
+        let r = card::clear(&self.db()?, &self.cfg().library_root, scan, &Bridge::new(listener))?;
+        Ok(ClearResult { removed: r.removed, bytes: r.bytes as i64, failed: skipped(r.failed) })
     }
 
     /// Ask the running operation to stop soon (work done so far is kept).

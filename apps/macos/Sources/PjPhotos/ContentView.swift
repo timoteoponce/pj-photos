@@ -23,6 +23,7 @@ struct ContentView: View {
                 Group {
                     switch selection ?? .photos {
                     case .photos: PhotosView()
+                    case .importCard: ImportView()
                     case .library: LibraryView()
                     case .duplicates: DuplicatesView()
                     case .cleanup: CleanupView()
@@ -48,6 +49,7 @@ struct ContentView: View {
             }
             .animation(.default, value: model.operation)
         }
+        .onChange(of: model.cardArrivals) { selection = .importCard }
         .alert(
             "Something went wrong",
             isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
@@ -63,6 +65,8 @@ struct ContentView: View {
         case .duplicates: model.groups.count
         case .cleanup: model.cleanupItems.count
         case .deleted: model.deletedItems.count
+        case .importCard:
+            model.cardContents.map { c in c.files.filter { $0.status == .new }.count } ?? model.cards.count
         default: 0
         }
     }

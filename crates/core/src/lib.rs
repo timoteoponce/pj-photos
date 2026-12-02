@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod browse;
+pub mod card;
 pub mod config;
 pub mod db;
 pub mod decode;

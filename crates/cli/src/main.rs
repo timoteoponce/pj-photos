@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use pj_photos_core::actions;
+use pj_photos_core::card;
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::quality::{self, JunkKind, Suggestion};
 use pj_photos_core::scan::{ScanOptions, Scanner};
@@ -110,6 +111,9 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Read connected camera cards and show what's new (read-only; import
+    /// from the app).
+    Card,
     /// Summary of the index and recent jobs.
     Status {
         /// Also list files that failed to index.
@@ -358,6 +362,27 @@ fn main() -> Result<()> {
             println!("Cleared {} runs; {} files ({}) moved to the Trash.", r.runs, r.files, HumanBytes(r.bytes as u64));
             for (f, why) in &r.failed {
                 println!("  kept {f}: {why}");
+            }
+        }
+        Cmd::Card => {
+            let cards = card::find_cards();
+            if cards.is_empty() {
+                println!("No camera card (a volume with a DCIM folder) is mounted.");
+            }
+            let db = Db::open(&paths.db_file())?;
+            for c in cards {
+                println!("{} ({})", c.name, c.root.display());
+                let scan = card::read_card(&c.root, 4, &AtomicBool::new(false), &TermProgress::default())?;
+                let st = card::classify(&db, &config.library_root, &scan)?;
+                let count = |want: fn(&card::Status) -> bool| st.iter().filter(|s| want(s)).count();
+                println!("  new             : {}", count(|s| *s == card::Status::New));
+                println!("  in library      : {}", count(|s| matches!(s, card::Status::InLibrary(_))));
+                println!("  RAW with a JPEG : {} (not imported)", count(|s| *s == card::Status::RawWithJpeg));
+                println!("  unreadable      : {}", count(|s| *s == card::Status::Unreadable));
+                println!("  new by month    : {}", card::new_months(&scan, &st).join(", "));
+                let rem = card::removable(&scan, &st);
+                let bytes: u64 = rem.iter().map(|&i| scan.files[i].size).sum();
+                println!("  removable now   : {} files ({})", rem.len(), HumanBytes(bytes));
             }
         }
         Cmd::Status { errors } => {
