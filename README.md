@@ -62,6 +62,7 @@ pj-photos cleanup --kind qr_code,screenshot --move --yes # move them to _cleanup
 
 pj-photos runs                           # past merges and cleanups
 pj-photos undo <run-id>                  # put a merge or cleanup back
+pj-photos purge [--yes]                  # send all _duplicates/_cleanup runs to the Trash, clear history
 
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
 ```
