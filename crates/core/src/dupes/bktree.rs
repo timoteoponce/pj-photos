@@ -92,8 +92,7 @@ mod tests {
         for q in hashes.iter().take(50) {
             let q = q ^ 0b1011; // 3 bits off
             let mut got: Vec<usize> = t.find(q, 20).into_iter().map(|(i, _)| i).collect();
-            let mut want: Vec<usize> =
-                hashes.iter().enumerate().filter(|(_, &h)| dist(h, q) <= 20).map(|(i, _)| i).collect();
+            let mut want: Vec<usize> = hashes.iter().enumerate().filter(|(_, &h)| dist(h, q) <= 20).map(|(i, _)| i).collect();
             got.sort();
             want.sort();
             assert_eq!(got, want);

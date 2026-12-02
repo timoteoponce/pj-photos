@@ -6,14 +6,29 @@ use std::sync::LazyLock;
 
 /// Folders that hold copies rather than curated events.
 const GENERIC_DIRS: &[&str] = &[
-    "uploads", "upload", "import", "imports", "inbox", "unsorted", "misc", "downloads", "whatsapp",
-    "whatsapp images", "camera roll", "dcim", "automatic upload", "backup", "backups", "copy",
+    "uploads",
+    "upload",
+    "import",
+    "imports",
+    "inbox",
+    "unsorted",
+    "misc",
+    "downloads",
+    "whatsapp",
+    "whatsapp images",
+    "camera roll",
+    "dcim",
+    "automatic upload",
+    "backup",
+    "backups",
+    "copy",
 ];
 
-static DATE_ONLY_DIR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(
+static DATE_ONLY_DIR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
         r"^(19|20)\d{2}([-_ ]?(0[1-9]|1[0-2]|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sep(tember)?|oct(ober)?|nov(ember)?|dec(ember)?|ene(ro)?|febrero|marzo|abril|mayo|junio|julio|agosto|sept?iembre|octubre|noviembre|diciembre))?$",
-    ).unwrap());
+    ).unwrap()
+});
 static COPY_SUFFIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)((\s\d+|\s?\(\d+\)|[-_ ]copy(\s?\d+)?)\.|\.\.)[a-z0-9]+$").unwrap());
 static NUMBERED_DUP_DIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s\d+$").unwrap());

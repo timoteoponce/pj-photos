@@ -33,9 +33,7 @@ pub fn save(db: &Db, paths: &AppPaths, library_root: &Path, progress: &dyn Progr
     progress.phase("Saving index copy", None);
     let local_tmp = paths.data_dir.join("snapshot.tmp.sqlite");
     let _ = std::fs::remove_file(&local_tmp);
-    db.conn
-        .execute("VACUUM INTO ?1", [local_tmp.to_string_lossy()])
-        .context("writing index snapshot")?;
+    db.conn.execute("VACUUM INTO ?1", [local_tmp.to_string_lossy()]).context("writing index snapshot")?;
     report.db_bytes = std::fs::metadata(&local_tmp)?.len();
     copy_atomic(&local_tmp, &dir.join("index.sqlite"))?;
     std::fs::remove_file(&local_tmp)?;

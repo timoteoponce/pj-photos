@@ -8,9 +8,7 @@ use std::sync::Arc;
 
 fn write_jpeg(path: &Path, seed: u8) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let img = DynamicImage::ImageRgb8(ImageBuffer::from_fn(800, 600, |x, y| {
-        Rgb([(x / 3) as u8 ^ seed, (y / 3) as u8, seed])
-    }));
+    let img = DynamicImage::ImageRgb8(ImageBuffer::from_fn(800, 600, |x, y| Rgb([(x / 3) as u8 ^ seed, (y / 3) as u8, seed])));
     img.save(path).unwrap();
 }
 
@@ -37,12 +35,8 @@ fn fixture() -> Fixture {
 fn scan(f: &Fixture, opts: ScanOptions) -> anyhow::Result<pj_photos_core::scan::ScanReport> {
     let db = Db::open(&f.data.join("library.sqlite"))?;
     let config = Config { library_root: f.root.clone(), ..Config::default() };
-    let scanner = Scanner {
-        db: &db,
-        config: &config,
-        thumbs: ThumbStore::new(f.data.join("thumbs"), 256),
-        cancel: Arc::new(AtomicBool::new(false)),
-    };
+    let scanner =
+        Scanner { db: &db, config: &config, thumbs: ThumbStore::new(f.data.join("thumbs"), 256), cancel: Arc::new(AtomicBool::new(false)) };
     scanner.run(&opts, &NoProgress)
 }
 

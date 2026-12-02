@@ -21,18 +21,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let home = directories::BaseDirs::new()
-            .map(|b| b.home_dir().to_path_buf())
-            .unwrap_or_default();
+        let home = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()).unwrap_or_default();
         Self {
             library_root: home.join("pCloud Drive").join("My Pictures"),
             read_threads: 2,
-            exclude_dirs: vec![
-                "_duplicates".into(),
-                ".pj-photos".into(),
-                "@eaDir".into(),
-                "#recycle".into(),
-            ],
+            exclude_dirs: vec!["_duplicates".into(), ".pj-photos".into(), "@eaDir".into(), "#recycle".into()],
             thumb_size: 512,
             mount_wait_minutes: 30,
         }
@@ -45,22 +38,18 @@ impl Config {
         if !file.exists() {
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(&file)
-            .with_context(|| format!("reading {}", file.display()))?;
+        let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))
     }
 
     pub fn save(&self, paths: &AppPaths) -> Result<()> {
         let file = paths.config_file();
         std::fs::create_dir_all(file.parent().unwrap())?;
-        std::fs::write(&file, toml::to_string_pretty(self)?)
-            .with_context(|| format!("writing {}", file.display()))
+        std::fs::write(&file, toml::to_string_pretty(self)?).with_context(|| format!("writing {}", file.display()))
     }
 
     pub fn is_excluded(&self, dir_name: &str) -> bool {
-        dir_name.starts_with('.')
-            || crate::actions::MANAGED_DIRS.contains(&dir_name)
-            || self.exclude_dirs.iter().any(|d| d == dir_name)
+        dir_name.starts_with('.') || crate::actions::MANAGED_DIRS.contains(&dir_name) || self.exclude_dirs.iter().any(|d| d == dir_name)
     }
 }
 
@@ -80,12 +69,8 @@ impl AppPaths {
         if let Some(dir) = override_dir.map(Path::to_path_buf).or(env_dir) {
             return Ok(Self { data_dir: dir.clone(), config_dir: dir });
         }
-        let dirs = directories::ProjectDirs::from("", "", "pj-photos")
-            .context("could not determine a home directory")?;
-        Ok(Self {
-            data_dir: dirs.data_dir().to_path_buf(),
-            config_dir: dirs.config_dir().to_path_buf(),
-        })
+        let dirs = directories::ProjectDirs::from("", "", "pj-photos").context("could not determine a home directory")?;
+        Ok(Self { data_dir: dirs.data_dir().to_path_buf(), config_dir: dirs.config_dir().to_path_buf() })
     }
 
     pub fn config_file(&self) -> PathBuf {

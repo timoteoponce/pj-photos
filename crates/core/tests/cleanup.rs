@@ -38,7 +38,13 @@ fn photo() -> DynamicImage {
 fn flyer() -> DynamicImage {
     DynamicImage::ImageRgb8(RgbImage::from_fn(1080, 1080, |x, y| {
         let text = (y % 80) < 28 && (x % 18) < 6 && x > 80 && x < 1000 && y > 540;
-        if text { Rgb([15, 15, 15]) } else if y < 500 { Rgb([200, 30, 50]) } else { Rgb([250, 250, 250]) }
+        if text {
+            Rgb([15, 15, 15])
+        } else if y < 500 {
+            Rgb([200, 30, 50])
+        } else {
+            Rgb([250, 250, 250])
+        }
     }))
 }
 

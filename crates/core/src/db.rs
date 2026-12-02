@@ -221,9 +221,21 @@ impl Db {
                lat=?12, lon=?13, has_thumb=?14, indexed_at=?15
              WHERE id=?1",
             params![
-                id, f.hash, f.phash, f.dhash, f.width, f.height,
-                f.taken_at.map(|d| d.format(DATE_FMT).to_string()), f.taken_at_source,
-                f.make, f.model, f.serial, f.lat, f.lon, f.has_thumb, now()
+                id,
+                f.hash,
+                f.phash,
+                f.dhash,
+                f.width,
+                f.height,
+                f.taken_at.map(|d| d.format(DATE_FMT).to_string()),
+                f.taken_at_source,
+                f.make,
+                f.model,
+                f.serial,
+                f.lat,
+                f.lon,
+                f.has_thumb,
+                now()
             ],
         )?;
         Ok(())
@@ -271,19 +283,13 @@ impl Db {
     /// Any job still marked running belongs to a process that died (crash,
     /// reboot, Ctrl-C before cleanup). Work is resumable, so just label it.
     pub fn mark_stale_jobs(&self) -> Result<()> {
-        self.conn.execute(
-            "UPDATE jobs SET state='interrupted', finished_at=?1 WHERE state='running'",
-            [now()],
-        )?;
+        self.conn.execute("UPDATE jobs SET state='interrupted', finished_at=?1 WHERE state='running'", [now()])?;
         Ok(())
     }
 
     pub fn start_job(&self, kind: &str) -> Result<i64> {
         let t = now();
-        self.conn.execute(
-            "INSERT INTO jobs(kind, state, started_at, updated_at) VALUES (?1,'running',?2,?2)",
-            params![kind, t],
-        )?;
+        self.conn.execute("INSERT INTO jobs(kind, state, started_at, updated_at) VALUES (?1,'running',?2,?2)", params![kind, t])?;
         Ok(self.conn.last_insert_rowid())
     }
 
@@ -312,8 +318,15 @@ impl Db {
         let v = s
             .query_map([limit as i64], |r| {
                 Ok(JobRow {
-                    id: r.get(0)?, kind: r.get(1)?, state: r.get(2)?, total: r.get(3)?, done: r.get(4)?,
-                    errors: r.get(5)?, started_at: r.get(6)?, finished_at: r.get(7)?, message: r.get(8)?,
+                    id: r.get(0)?,
+                    kind: r.get(1)?,
+                    state: r.get(2)?,
+                    total: r.get(3)?,
+                    done: r.get(4)?,
+                    errors: r.get(5)?,
+                    started_at: r.get(6)?,
+                    finished_at: r.get(7)?,
+                    message: r.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -324,11 +337,9 @@ impl Db {
     pub fn photo_by_path(&self, rel_path: &str) -> Result<Option<PhotoBrief>> {
         Ok(self
             .conn
-            .query_row(
-                "SELECT state, hash, taken_at_source FROM photos WHERE rel_path=?1",
-                [rel_path],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row("SELECT state, hash, taken_at_source FROM photos WHERE rel_path=?1", [rel_path], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?)
     }
 }
@@ -344,10 +355,21 @@ impl Db {
         let v = s
             .query_map([], |r| {
                 Ok(crate::dupes::PhotoInfo {
-                    id: r.get(0)?, rel_path: r.get(1)?, kind: r.get(2)?, size: r.get(3)?, hash: r.get(4)?,
-                    phash: r.get(5)?, dhash: r.get(6)?, width: r.get(7)?, height: r.get(8)?,
-                    taken_at: r.get(9)?, taken_at_source: r.get(10)?, camera_make: r.get(11)?,
-                    camera_model: r.get(12)?, camera_serial: r.get(13)?, first_seen: r.get(14)?,
+                    id: r.get(0)?,
+                    rel_path: r.get(1)?,
+                    kind: r.get(2)?,
+                    size: r.get(3)?,
+                    hash: r.get(4)?,
+                    phash: r.get(5)?,
+                    dhash: r.get(6)?,
+                    width: r.get(7)?,
+                    height: r.get(8)?,
+                    taken_at: r.get(9)?,
+                    taken_at_source: r.get(10)?,
+                    camera_make: r.get(11)?,
+                    camera_model: r.get(12)?,
+                    camera_serial: r.get(13)?,
+                    first_seen: r.get(14)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -364,10 +386,7 @@ impl Db {
 
     /// "These are not duplicates" — the group won't be suggested again.
     pub fn ignore_dupe(&self, key: &str) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR IGNORE INTO dupe_ignores(key, created_at) VALUES (?1, ?2)",
-            params![key, now()],
-        )?;
+        self.conn.execute("INSERT OR IGNORE INTO dupe_ignores(key, created_at) VALUES (?1, ?2)", params![key, now()])?;
         Ok(())
     }
 }

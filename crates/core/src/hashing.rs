@@ -33,9 +33,8 @@ pub struct PerceptualHashes {
     pub dhash: i64,
 }
 
-static PHASHER: LazyLock<image_hasher::Hasher> = LazyLock::new(|| {
-    HasherConfig::new().hash_size(8, 8).hash_alg(HashAlg::Median).preproc_dct().to_hasher()
-});
+static PHASHER: LazyLock<image_hasher::Hasher> =
+    LazyLock::new(|| HasherConfig::new().hash_size(8, 8).hash_alg(HashAlg::Median).preproc_dct().to_hasher());
 static DHASHER: LazyLock<image_hasher::Hasher> =
     LazyLock::new(|| HasherConfig::new().hash_size(8, 8).hash_alg(HashAlg::Gradient).to_hasher());
 
@@ -68,10 +67,8 @@ mod tests {
             })
             .collect();
         DynamicImage::ImageRgb8(ImageBuffer::from_fn(w, h, |x, y| {
-            let v: f32 = blobs
-                .iter()
-                .map(|(cx, cy, r)| (-(((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)) / (2.0 * r * r))).exp())
-                .sum();
+            let v: f32 =
+                blobs.iter().map(|(cx, cy, r)| (-(((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)) / (2.0 * r * r))).exp()).sum();
             let v = (v.min(1.0) * 255.0) as u8;
             Rgb([v, v / 2, 255 - v])
         }))

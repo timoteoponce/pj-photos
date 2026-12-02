@@ -43,8 +43,7 @@ pub fn index_file(abs: &Path, kind: Kind, mtime: i64, size: u64, thumbs: &ThumbS
     apply_dates(&mut out, &meta, abs, mtime);
 
     if matches!(kind, Kind::Image | Kind::Raw) {
-        let img = decode::decode(kind, &bytes, exif.as_ref(), meta.orientation)
-            .with_context(|| format!("decoding {}", abs.display()))?;
+        let img = decode::decode(kind, &bytes, exif.as_ref(), meta.orientation).with_context(|| format!("decoding {}", abs.display()))?;
         drop(bytes);
         out.width = Some(img.width());
         out.height = Some(img.height());

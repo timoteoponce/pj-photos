@@ -47,8 +47,8 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
         let same_shot: Vec<usize> = raws
             .into_iter()
             .filter(|&r| match (photos[r].taken_at.as_deref(), photos[jpg].taken_at.as_deref()) {
-                (Some(a), Some(b)) if photos[r].taken_at_source.as_deref() == Some("exif")
-                    && photos[jpg].taken_at_source.as_deref() == Some("exif") =>
+                (Some(a), Some(b))
+                    if photos[r].taken_at_source.as_deref() == Some("exif") && photos[jpg].taken_at_source.as_deref() == Some("exif") =>
                 {
                     secs_between(a, b).is_some_and(|s| s <= 2)
                 }
@@ -65,11 +65,8 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
     }
 
     // 3. Re-shares: a smaller or metadata-stripped copy of the same picture.
-    let candidates: Vec<usize> = reps
-        .iter()
-        .copied()
-        .filter(|i| !consumed.contains(i) && photos[*i].phash.is_some() && photos[*i].kind != "video")
-        .collect();
+    let candidates: Vec<usize> =
+        reps.iter().copied().filter(|i| !consumed.contains(i) && photos[*i].phash.is_some() && photos[*i].kind != "video").collect();
     let mut tree = BkTree::new();
     for (k, &i) in candidates.iter().enumerate() {
         tree.insert(photos[i].phash.unwrap(), k);
@@ -117,13 +114,15 @@ pub fn find_groups(photos: &[PhotoInfo], opts: &DupeOptions, thumbs: Option<&Thu
             if run.len() > 1 {
                 let sharp: Vec<(usize, f64)> =
                     run.iter().map(|&i| (i, thumbs.and_then(|t| sharpness(t, &photos[i].hash)).unwrap_or(0.0))).collect();
-                let keeper = sharp
-                    .iter()
-                    .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| better(&photos[a.0], &photos[b.0])))
-                    .unwrap()
-                    .0;
+                let keeper = sharp.iter().max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| better(&photos[a.0], &photos[b.0]))).unwrap().0;
                 let n = run.len();
-                groups.push(make_group(DupKind::Burst, photos, run, keeper, format!("{n} near-identical shots seconds apart; suggesting the sharpest")));
+                groups.push(make_group(
+                    DupKind::Burst,
+                    photos,
+                    run,
+                    keeper,
+                    format!("{n} near-identical shots seconds apart; suggesting the sharpest"),
+                ));
             }
             run.clear();
         };
@@ -175,11 +174,7 @@ fn is_reshare_pair(a: &PhotoInfo, b: &PhotoInfo) -> bool {
 /// Prefer the camera original: has camera EXIF, then most pixels, then
 /// largest file, then folder/name quality.
 fn original_first(a: &PhotoInfo, b: &PhotoInfo) -> std::cmp::Ordering {
-    a.has_camera()
-        .cmp(&b.has_camera())
-        .then(a.pixels().cmp(&b.pixels()))
-        .then(a.size.cmp(&b.size))
-        .then_with(|| better(a, b))
+    a.has_camera().cmp(&b.has_camera()).then(a.pixels().cmp(&b.pixels())).then(a.size.cmp(&b.size)).then_with(|| better(a, b))
 }
 
 fn make_group(kind: DupKind, photos: &[PhotoInfo], idxs: &[usize], keeper: usize, reason: String) -> Group {

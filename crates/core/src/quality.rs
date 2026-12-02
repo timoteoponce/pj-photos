@@ -12,13 +12,13 @@ use crate::db::{now, Db};
 use crate::progress::Progress;
 use crate::thumbs::ThumbStore;
 use anyhow::{Context, Result};
-use rayon::prelude::*;
-use rusqlite::params;
-use std::sync::atomic::{AtomicBool, Ordering};
 use image::GrayImage;
+use rayon::prelude::*;
 use regex::Regex;
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::LazyLock;
 
 /// Bump when [`measure`] changes so old rows get re-measured.
@@ -71,8 +71,7 @@ pub enum JunkKind {
 }
 
 impl JunkKind {
-    pub const ALL: [JunkKind; 6] =
-        [Self::QrCode, Self::Screenshot, Self::Graphic, Self::Accidental, Self::Tiny, Self::Blurry];
+    pub const ALL: [JunkKind; 6] = [Self::QrCode, Self::Screenshot, Self::Graphic, Self::Accidental, Self::Tiny, Self::Blurry];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -150,20 +149,26 @@ pub fn classify(m: &Metrics, f: &PhotoFacts) -> Option<Verdict> {
         return v(JunkKind::QrCode, format!("Contains {what} (payment, ticket or link)"), if m.qr_decoded > 0 { 0.95 } else { 0.7 });
     }
     if m.luma_std < BLANK_STD && (m.luma_mean < DARK_MEAN || m.luma_mean > BRIGHT_MEAN || m.luma_std < 4.0) {
-        let what = if m.luma_mean < DARK_MEAN { "almost entirely black" } else if m.luma_mean > BRIGHT_MEAN { "almost entirely white" } else { "a single flat colour" };
+        let what = if m.luma_mean < DARK_MEAN {
+            "almost entirely black"
+        } else if m.luma_mean > BRIGHT_MEAN {
+            "almost entirely white"
+        } else {
+            "a single flat colour"
+        };
         return v(JunkKind::Accidental, format!("The frame is {what}"), 0.9);
     }
 
-    let designed = (m.dominant_ratio >= DESIGN_DOMINANT
-        && m.edge_p995 >= DESIGN_DOMINANT_EDGE
-        && m.dominant_luma >= DESIGN_DOMINANT_MIN_LUMA)
-        || (m.dominant_ratio >= TEXT_DOMINANT && m.edge_p995 >= TEXT_EDGE)
-        || (m.white_ratio >= PAPER_WHITE && m.edge_p995 >= PAPER_WHITE_EDGE);
+    let designed =
+        (m.dominant_ratio >= DESIGN_DOMINANT && m.edge_p995 >= DESIGN_DOMINANT_EDGE && m.dominant_luma >= DESIGN_DOMINANT_MIN_LUMA)
+            || (m.dominant_ratio >= TEXT_DOMINANT && m.edge_p995 >= TEXT_EDGE)
+            || (m.white_ratio >= PAPER_WHITE && m.edge_p995 >= PAPER_WHITE_EDGE);
     let named_screenshot = SCREENSHOT_NAME.is_match(name);
     let tall = w > 0 && h > 0 && (h as f64 / w as f64) >= 1.7;
     let png = name.to_ascii_lowercase().ends_with(".png");
     if named_screenshot || (!f.has_camera && designed && (tall || png)) {
-        let why = if named_screenshot { "File name says it's a screenshot" } else { "Phone-screen shaped image with text and flat backgrounds" };
+        let why =
+            if named_screenshot { "File name says it's a screenshot" } else { "Phone-screen shaped image with text and flat backgrounds" };
         return v(JunkKind::Screenshot, why.into(), if named_screenshot { 0.95 } else { 0.8 });
     }
     if !f.has_camera && designed {
@@ -275,9 +280,7 @@ pub fn measure(img: &image::DynamicImage) -> Metrics {
 
 fn detect_qr(gray: &GrayImage) -> (u32, u32) {
     let (w, h) = gray.dimensions();
-    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w as usize, h as usize, |x, y| {
-        gray.get_pixel(x as u32, y as u32)[0]
-    });
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w as usize, h as usize, |x, y| gray.get_pixel(x as u32, y as u32)[0]);
     let grids = prepared.detect_grids();
     let decoded = grids.iter().filter(|g| g.decode().is_ok()).count();
     (grids.len() as u32, decoded as u32)
@@ -315,10 +318,8 @@ pub fn analyze(db: &Db, thumbs: &ThumbStore, cancel: &AtomicBool, progress: &dyn
             report.cancelled = true;
             break;
         }
-        let measured: Vec<(i64, &str, Option<Metrics>)> = chunk
-            .par_iter()
-            .map(|(id, hash)| (*id, hash.as_str(), measure_file(&thumbs.path_for(hash)).ok()))
-            .collect();
+        let measured: Vec<(i64, &str, Option<Metrics>)> =
+            chunk.par_iter().map(|(id, hash)| (*id, hash.as_str(), measure_file(&thumbs.path_for(hash)).ok())).collect();
         let tx = db.conn.unchecked_transaction()?;
         for (id, hash, m) in measured {
             progress.inc(1);
@@ -367,9 +368,16 @@ pub fn suggestions(db: &Db) -> Result<Vec<Suggestion>> {
     )?;
     let rows = s.query_map([], |r| {
         Ok((
-            r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?,
-            r.get::<_, i64>(4)?, r.get::<_, Option<u32>>(5)?, r.get::<_, Option<u32>>(6)?,
-            r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, Option<String>>(9)?,
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, Option<u32>>(5)?,
+            r.get::<_, Option<u32>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+            r.get::<_, Option<String>>(9)?,
             r.get::<_, String>(10)?,
         ))
     })?;
@@ -377,21 +385,14 @@ pub fn suggestions(db: &Db) -> Result<Vec<Suggestion>> {
     for row in rows {
         let (id, rel_path, hash, kind, size, width, height, taken_at, make, model, metrics) = row?;
         let Ok(m) = serde_json::from_str::<Metrics>(&metrics) else { continue };
-        let facts = PhotoFacts {
-            rel_path: rel_path.clone(), kind: kind.clone(), width, height,
-            has_camera: make.is_some() || model.is_some(),
-        };
+        let facts =
+            PhotoFacts { rel_path: rel_path.clone(), kind: kind.clone(), width, height, has_camera: make.is_some() || model.is_some() };
         if let Some(verdict) = classify(&m, &facts) {
-            out.push(Suggestion {
-                id, rel_path, hash, kind, size, width, height, taken_at,
-                camera: model.or(make), verdict,
-            });
+            out.push(Suggestion { id, rel_path, hash, kind, size, width, height, taken_at, camera: model.or(make), verdict });
         }
     }
     out.sort_by(|a, b| {
-        a.verdict.kind.cmp(&b.verdict.kind)
-            .then(b.verdict.confidence.total_cmp(&a.verdict.confidence))
-            .then(a.rel_path.cmp(&b.rel_path))
+        a.verdict.kind.cmp(&b.verdict.kind).then(b.verdict.confidence.total_cmp(&a.verdict.confidence)).then(a.rel_path.cmp(&b.rel_path))
     });
     Ok(out)
 }
@@ -463,9 +464,13 @@ mod tests {
         // A QR shown on a phone screen / printed on a slip, in a 512 px thumbnail.
         let img = RgbImage::from_fn(side, side, |x, y| {
             let (mx, my) = ((x / scale) as i64 - quiet as i64, (y / scale) as i64 - quiet as i64);
-            let dark = mx >= 0 && my >= 0 && mx < w as i64 && my < w as i64
-                && colors[(my as u32 * w + mx as u32) as usize] == qrcode::Color::Dark;
-            if dark { Rgb([10, 10, 10]) } else { Rgb([245, 245, 245]) }
+            let dark =
+                mx >= 0 && my >= 0 && mx < w as i64 && my < w as i64 && colors[(my as u32 * w + mx as u32) as usize] == qrcode::Color::Dark;
+            if dark {
+                Rgb([10, 10, 10])
+            } else {
+                Rgb([245, 245, 245])
+            }
         });
         let m = measure(&DynamicImage::ImageRgb8(img).thumbnail(512, 512));
         assert!(m.qr_found > 0 && m.qr_decoded > 0, "{m:?}");
@@ -483,7 +488,13 @@ mod tests {
         // Flat colour panels with crisp "text" strokes.
         let img = RgbImage::from_fn(512, 512, |x, y| {
             let text = (y % 40) < 14 && (x % 9) < 3 && x > 40 && x < 470 && y > 260;
-            if text { Rgb([15, 15, 15]) } else if y < 240 { Rgb([200, 30, 50]) } else { Rgb([250, 250, 250]) }
+            if text {
+                Rgb([15, 15, 15])
+            } else if y < 240 {
+                Rgb([200, 30, 50])
+            } else {
+                Rgb([250, 250, 250])
+            }
         });
         let m = measure(&DynamicImage::ImageRgb8(img));
         assert_eq!(classify(&m, &facts("IMG-20200101-WA0001.jpg", false, 1080, 1080)).unwrap().kind, JunkKind::Graphic, "{m:?}");

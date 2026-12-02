@@ -328,12 +328,7 @@ impl Library {
         let config = Config::load(&paths)?;
         // Create/migrate the index up front so errors surface at launch.
         Db::open(&paths.db_file())?;
-        Ok(Arc::new(Self {
-            paths,
-            config: Mutex::new(config),
-            cancel: Arc::new(AtomicBool::new(false)),
-            busy: AtomicBool::new(false),
-        }))
+        Ok(Arc::new(Self { paths, config: Mutex::new(config), cancel: Arc::new(AtomicBool::new(false)), busy: AtomicBool::new(false) }))
     }
 
     pub fn config(&self) -> LibraryConfig {
@@ -358,12 +353,26 @@ impl Library {
         let s = db.stats()?;
         let pairs = |v: Vec<(String, i64)>| v.into_iter().map(|(label, count)| CountEntry { label, count }).collect();
         let last_job = db.jobs(1)?.into_iter().next().map(|j| JobInfo {
-            id: j.id, kind: j.kind, state: j.state, done: j.done, total: j.total, errors: j.errors,
-            started_at: j.started_at, finished_at: j.finished_at, message: j.message,
+            id: j.id,
+            kind: j.kind,
+            state: j.state,
+            done: j.done,
+            total: j.total,
+            errors: j.errors,
+            started_at: j.started_at,
+            finished_at: j.finished_at,
+            message: j.message,
         });
         Ok(LibraryStatus {
-            total: s.total, indexed: s.indexed, pending: s.pending, errors: s.errors, missing: s.missing,
-            bytes: s.bytes, with_gps: s.with_gps, by_kind: pairs(s.by_kind), by_date_source: pairs(s.by_date_source),
+            total: s.total,
+            indexed: s.indexed,
+            pending: s.pending,
+            errors: s.errors,
+            missing: s.missing,
+            bytes: s.bytes,
+            with_gps: s.with_gps,
+            by_kind: pairs(s.by_kind),
+            by_date_source: pairs(s.by_date_source),
             last_job,
         })
     }
@@ -392,8 +401,15 @@ impl Library {
             }
         }
         Ok(ScanSummary {
-            seen: r.seen, new_files: r.new, changed: r.changed, vanished: r.vanished, indexed: r.indexed,
-            errors: r.errors, cancelled: r.cancelled, snapshot_saved, quality_checked,
+            seen: r.seen,
+            new_files: r.new,
+            changed: r.changed,
+            vanished: r.vanished,
+            indexed: r.indexed,
+            errors: r.errors,
+            cancelled: r.cancelled,
+            snapshot_saved,
+            quality_checked,
         })
     }
 
@@ -493,10 +509,7 @@ impl Library {
     pub fn undo_merge(&self, run_id: String, listener: Arc<dyn ProgressListener>) -> R<UndoResult> {
         let _busy = self.exclusive()?;
         let r = actions::undo(&self.db()?, &self.cfg().library_root, &run_id, &Bridge::new(listener))?;
-        Ok(UndoResult {
-            restored: r.restored,
-            skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
-        })
+        Ok(UndoResult { restored: r.restored, skipped: r.skipped.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect() })
     }
 
     /// Check quality of photos not checked yet (normally done by `scan`).
@@ -541,9 +554,8 @@ impl Library {
         if chosen.len() != wanted.len() {
             return Err(PjError::Failed { message: "some photos are no longer suggested; refresh and try again".into() });
         }
-        let r = actions::apply_for(
-            &db, &self.cfg().library_root, &quality::plan(&chosen), actions::Purpose::Cleanup, &Bridge::new(listener),
-        )?;
+        let r =
+            actions::apply_for(&db, &self.cfg().library_root, &quality::plan(&chosen), actions::Purpose::Cleanup, &Bridge::new(listener))?;
         Ok(MergeResult {
             run_id: r.run_id,
             moved: r.moved,
@@ -556,8 +568,7 @@ impl Library {
     pub fn keep_photos(&self, ids: Vec<i64>) -> R<()> {
         let db = self.db()?;
         let wanted: HashSet<i64> = ids.into_iter().collect();
-        let hashes: Vec<String> =
-            quality::suggestions(&db)?.into_iter().filter(|s| wanted.contains(&s.id)).map(|s| s.hash).collect();
+        let hashes: Vec<String> = quality::suggestions(&db)?.into_iter().filter(|s| wanted.contains(&s.id)).map(|s| s.hash).collect();
         quality::keep(&db, &hashes)?;
         Ok(())
     }

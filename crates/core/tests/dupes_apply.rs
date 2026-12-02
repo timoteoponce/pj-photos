@@ -17,10 +17,7 @@ fn scene(seed: u32) -> DynamicImage {
         })
         .collect();
     DynamicImage::ImageRgb8(ImageBuffer::from_fn(w, h, |x, y| {
-        let v: f32 = blobs
-            .iter()
-            .map(|(cx, cy, r)| (-(((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)) / (2.0 * r * r))).exp())
-            .sum();
+        let v: f32 = blobs.iter().map(|(cx, cy, r)| (-(((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)) / (2.0 * r * r))).exp()).sum();
         let v = (v.min(1.0) * 255.0) as u8;
         Rgb([v, v / 2, 255 - v])
     }))

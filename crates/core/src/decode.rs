@@ -43,9 +43,7 @@ fn largest_embedded_jpeg(bytes: &[u8]) -> Option<&[u8]> {
         let start = i + pos;
         // A JPEG's last EOI before the next SOI is a good-enough end marker.
         let search_from = start + 3;
-        let next_soi = find(&bytes[search_from..], &[0xFF, 0xD8, 0xFF])
-            .map(|p| search_from + p)
-            .unwrap_or(bytes.len());
+        let next_soi = find(&bytes[search_from..], &[0xFF, 0xD8, 0xFF]).map(|p| search_from + p).unwrap_or(bytes.len());
         if let Some(eoi) = rfind(&bytes[start..next_soi], &[0xFF, 0xD9]) {
             let cand = &bytes[start..start + eoi + 2];
             if best.is_none_or(|b| cand.len() > b.len()) {

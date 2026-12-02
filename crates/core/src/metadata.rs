@@ -39,15 +39,11 @@ impl DateSource {
 /// Parse EXIF from any container kamadak-exif understands (JPEG, TIFF-based RAW
 /// like CR2/NEF/DNG, HEIF, PNG, WebP).
 pub fn read_exif(bytes: &[u8]) -> Option<Exif> {
-    exif::Reader::new()
-        .read_from_container(&mut Cursor::new(bytes))
-        .ok()
+    exif::Reader::new().read_from_container(&mut Cursor::new(bytes)).ok()
 }
 
 pub fn from_exif(exif: &Exif) -> Metadata {
-    let taken_at = [Tag::DateTimeOriginal, Tag::DateTimeDigitized, Tag::DateTime]
-        .into_iter()
-        .find_map(|t| exif_datetime(exif, t));
+    let taken_at = [Tag::DateTimeOriginal, Tag::DateTimeDigitized, Tag::DateTime].into_iter().find_map(|t| exif_datetime(exif, t));
     Metadata {
         taken_at,
         make: ascii(exif, Tag::Make),
@@ -145,10 +141,7 @@ mod tests {
         assert_eq!(date_from_filename("IMG_20210512_134501.jpg"), Some(d("2021-05-12 13:45:01")));
         assert_eq!(date_from_filename("20210512_134501.jpg"), Some(d("2021-05-12 13:45:01")));
         assert_eq!(date_from_filename("PXL_20210512_134501123.jpg"), Some(d("2021-05-12 13:45:01")));
-        assert_eq!(
-            date_from_filename("Screenshot 2021-05-12 at 13.45.01.png"),
-            Some(d("2021-05-12 13:45:01"))
-        );
+        assert_eq!(date_from_filename("Screenshot 2021-05-12 at 13.45.01.png"), Some(d("2021-05-12 13:45:01")));
     }
 
     #[test]

@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand};
 use indicatif::{HumanBytes, ProgressBar, ProgressStyle};
 use pj_photos_core::actions;
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
-use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::quality::{self, JunkKind, Suggestion};
+use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::snapshot;
 use pj_photos_core::thumbs::ThumbStore;
 use pj_photos_core::{AppPaths, Config, Db, Progress};
@@ -179,10 +179,7 @@ fn main() -> Result<()> {
             };
             let bar = TermProgress::default();
             let r = scanner.run(&ScanOptions { retry_errors, limit, walk_only }, &bar)?;
-            println!(
-                "{} files found · {} new · {} changed · {} gone · {} back",
-                r.seen, r.new, r.changed, r.vanished, r.reappeared
-            );
+            println!("{} files found · {} new · {} changed · {} gone · {} back", r.seen, r.new, r.changed, r.vanished, r.reappeared);
             println!("{} indexed · {} errors", r.indexed, r.errors);
             if r.cancelled {
                 println!("Interrupted — run `pj-photos scan` again to continue where it stopped.");
@@ -200,11 +197,7 @@ fn main() -> Result<()> {
             }
             if !no_snapshot && !walk_only && !r.cancelled && (r.indexed > 0 || r.vanished > 0 || r.new > 0) {
                 match snapshot::save(&db, &paths, &config.library_root, &TermProgress::default()) {
-                    Ok(s) => println!(
-                        "Index copy saved to the library ({}, {} new thumbnails).",
-                        HumanBytes(s.db_bytes),
-                        s.thumbs_copied
-                    ),
+                    Ok(s) => println!("Index copy saved to the library ({}, {} new thumbnails).", HumanBytes(s.db_bytes), s.thumbs_copied),
                     Err(e) => println!("Could not save index copy to the library (will retry next scan): {e:#}"),
                 }
             }
@@ -212,8 +205,12 @@ fn main() -> Result<()> {
         Cmd::Snapshot => {
             let db = Db::open(&paths.db_file())?;
             let s = snapshot::save(&db, &paths, &config.library_root, &TermProgress::default())?;
-            println!("Saved {} index + {} new thumbnails to {}", HumanBytes(s.db_bytes), s.thumbs_copied,
-                snapshot::snapshot_dir(&config.library_root).display());
+            println!(
+                "Saved {} index + {} new thumbnails to {}",
+                HumanBytes(s.db_bytes),
+                s.thumbs_copied,
+                snapshot::snapshot_dir(&config.library_root).display()
+            );
         }
         Cmd::Restore => {
             let n = snapshot::restore(&paths, &config.library_root, &TermProgress::default())?;
@@ -221,10 +218,8 @@ fn main() -> Result<()> {
         }
         Cmd::Dupes { kind, all, json } => {
             let db = Db::open(&paths.db_file())?;
-            let kinds: Vec<DupKind> = kind
-                .iter()
-                .map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
-                .collect::<Result<_>>()?;
+            let kinds: Vec<DupKind> =
+                kind.iter().map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}"))).collect::<Result<_>>()?;
             let photos = db.photos_for_dupes()?;
             let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
             let ignored = db.ignored_dupe_keys()?;
@@ -241,9 +236,7 @@ fn main() -> Result<()> {
             let kinds: Vec<DupKind> = if kind.is_empty() {
                 vec![DupKind::Exact, DupKind::RawJpeg, DupKind::Reshare]
             } else {
-                kind.iter()
-                    .map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
-                    .collect::<Result<_>>()?
+                kind.iter().map(|k| DupKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}"))).collect::<Result<_>>()?
             };
             if let Some(k) = kinds.iter().find(|k| !k.auto_applicable()) {
                 anyhow::bail!("{} groups are different photos; pick which to keep in the review screen", k.as_str());
@@ -258,7 +251,9 @@ fn main() -> Result<()> {
                 print_dupes(&groups, photos.len(), true);
                 println!(
                     "Dry run: would move {} files ({}) to {}/_duplicates/<run>/. Re-run with --yes to do it.",
-                    moves.len(), HumanBytes(bytes as u64), config.library_root.display()
+                    moves.len(),
+                    HumanBytes(bytes as u64),
+                    config.library_root.display()
                 );
                 return Ok(());
             }
@@ -273,10 +268,8 @@ fn main() -> Result<()> {
         }
         Cmd::Cleanup { kind, all, json, move_files, yes } => {
             let db = Db::open(&paths.db_file())?;
-            let kinds: Vec<JunkKind> = kind
-                .iter()
-                .map(|k| JunkKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}")))
-                .collect::<Result<_>>()?;
+            let kinds: Vec<JunkKind> =
+                kind.iter().map(|k| JunkKind::parse(k).ok_or_else(|| anyhow::anyhow!("unknown kind {k:?}"))).collect::<Result<_>>()?;
             let thumbs = ThumbStore::new(paths.thumbs_dir(), config.thumb_size);
             quality::analyze(&db, &thumbs, &AtomicBool::new(false), &TermProgress::default())?;
             let mut items = quality::suggestions(&db)?;
@@ -296,7 +289,9 @@ fn main() -> Result<()> {
                 if !yes {
                     println!(
                         "Dry run: would move {} photos ({}) to {}/_cleanup/<run>/. Re-run with --yes to do it.",
-                        moves.len(), HumanBytes(bytes as u64), config.library_root.display()
+                        moves.len(),
+                        HumanBytes(bytes as u64),
+                        config.library_root.display()
                     );
                     return Ok(());
                 }
@@ -339,7 +334,13 @@ fn main() -> Result<()> {
             for j in db.jobs(5)? {
                 println!(
                     "  #{:<4} {:<5} {:<11} {}/{} ({} err)  {}  {}",
-                    j.id, j.kind, j.state, j.done, j.total, j.errors, j.started_at,
+                    j.id,
+                    j.kind,
+                    j.state,
+                    j.done,
+                    j.total,
+                    j.errors,
+                    j.started_at,
                     j.message.unwrap_or_default()
                 );
             }
@@ -364,10 +365,7 @@ fn print_dupes(groups: &[Group], analysed: usize, all: bool) {
         let extra: usize = gs.iter().map(|g| g.members.len() - 1).sum();
         let bytes: i64 = gs.iter().map(|g| g.extra_bytes()).sum();
         let note = if kind.auto_applicable() { "" } else { "  (review only)" };
-        println!(
-            "== {:<9} {} groups · {} extra files · {}{note}",
-            kind.as_str(), gs.len(), extra, HumanBytes(bytes as u64)
-        );
+        println!("== {:<9} {} groups · {} extra files · {}{note}", kind.as_str(), gs.len(), extra, HumanBytes(bytes as u64));
         let shown = if all { gs.len() } else { gs.len().min(5) };
         for g in &gs[..shown] {
             println!("   {}", g.reason);

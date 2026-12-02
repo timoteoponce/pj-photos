@@ -48,10 +48,7 @@ impl Scanner<'_> {
     pub fn run(&self, opts: &ScanOptions, progress: &dyn Progress) -> Result<ScanReport> {
         let root = &self.config.library_root;
         if !library_available(root) {
-            bail!(
-                "library folder {} is not available (is pCloud Drive running and mounted?)",
-                root.display()
-            );
+            bail!("library folder {} is not available (is pCloud Drive running and mounted?)", root.display());
         }
         self.db.mark_stale_jobs()?;
         let job = self.db.start_job("scan")?;
@@ -95,18 +92,17 @@ impl Scanner<'_> {
 
         let tx = self.db.conn.unchecked_transaction()?;
         {
-            let mut insert = tx.prepare(
-                "INSERT INTO photos(rel_path, kind, size, mtime, first_seen) VALUES (?1,?2,?3,?4,?5)",
-            )?;
+            let mut insert = tx.prepare("INSERT INTO photos(rel_path, kind, size, mtime, first_seen) VALUES (?1,?2,?3,?4,?5)")?;
             let mut changed = tx.prepare(
                 "UPDATE photos SET kind=?2, size=?3, mtime=?4, state='pending', missing=0, error=NULL,
                    hash=NULL, phash=NULL, dhash=NULL, has_thumb=0 WHERE id=?1",
             )?;
             let mut back = tx.prepare("UPDATE photos SET missing=0 WHERE id=?1")?;
 
-            let walker = WalkDir::new(root).follow_links(false).into_iter().filter_entry(|e| {
-                e.depth() == 0 || !e.file_type().is_dir() || !self.config.is_excluded(&e.file_name().to_string_lossy())
-            });
+            let walker = WalkDir::new(root)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !self.config.is_excluded(&e.file_name().to_string_lossy()));
             for entry in walker {
                 if self.cancelled() {
                     report.cancelled = true;
@@ -130,12 +126,7 @@ impl Scanner<'_> {
                 }
                 let meta = entry.metadata().with_context(|| format!("stat {}", entry.path().display()))?;
                 let size = meta.len() as i64;
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
+                let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 let rel = rel_path(root, entry.path());
                 report.seen += 1;
                 progress.inc(1);
@@ -164,9 +155,7 @@ impl Scanner<'_> {
         }
         if walk_errors > 0 {
             // An incomplete listing can't tell "deleted" from "couldn't read".
-            progress.message(&format!(
-                "{walk_errors} folders/files could not be listed; not marking anything as missing this run"
-            ));
+            progress.message(&format!("{walk_errors} folders/files could not be listed; not marking anything as missing this run"));
         } else if !report.cancelled {
             // Guard against a half-mounted or empty drive wiping the index.
             if report.seen == 0 && !known.is_empty() {
@@ -189,14 +178,7 @@ impl Scanner<'_> {
         Ok(report)
     }
 
-    fn index_pending(
-        &self,
-        job: i64,
-        root: &Path,
-        opts: &ScanOptions,
-        progress: &dyn Progress,
-        report: &mut ScanReport,
-    ) -> Result<()> {
+    fn index_pending(&self, job: i64, root: &Path, opts: &ScanOptions, progress: &dyn Progress, report: &mut ScanReport) -> Result<()> {
         let pending = self.db.pending(opts.retry_errors, opts.limit)?;
         let total = pending.len() as u64;
         progress.phase("Indexing", Some(total));
@@ -311,8 +293,5 @@ fn wait_for_library(root: &Path, max: Duration, cancel: &AtomicBool) -> bool {
 /// between macOS, Linux and Windows.
 pub fn rel_path(root: &Path, abs: &Path) -> String {
     let rel = abs.strip_prefix(root).unwrap_or(abs);
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+    rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }

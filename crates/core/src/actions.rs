@@ -42,7 +42,11 @@ impl Purpose {
         }
     }
     fn parse(s: &str) -> Self {
-        if s == "cleanup" { Self::Cleanup } else { Self::Duplicates }
+        if s == "cleanup" {
+            Self::Cleanup
+        } else {
+            Self::Duplicates
+        }
     }
 }
 
@@ -122,10 +126,7 @@ pub fn apply_for(db: &Db, root: &Path, moves: &[Move], purpose: Purpose, progres
 
     // The manifest travels with the files, so the run can be understood (and
     // reversed by hand) even without this app.
-    let mut manifest = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(run_dir.join("manifest.jsonl"))?;
+    let mut manifest = std::fs::OpenOptions::new().create(true).append(true).open(run_dir.join("manifest.jsonl"))?;
 
     let mut report = ApplyReport { run_id: run_id.clone(), ..Default::default() };
     let phase = match purpose {
@@ -138,7 +139,13 @@ pub fn apply_for(db: &Db, root: &Path, moves: &[Move], purpose: Purpose, progres
         match apply_one(db, root, purpose.dir(), &run_id, m) {
             Ok(Some((to, keeper_path))) => {
                 let line = ManifestLine {
-                    run: &run_id, kind: &m.kind, from: &m.rel_path, to: &to, keeper: keeper_path.as_deref(), size: m.size, at: now(),
+                    run: &run_id,
+                    kind: &m.kind,
+                    from: &m.rel_path,
+                    to: &to,
+                    keeper: keeper_path.as_deref(),
+                    size: m.size,
+                    at: now(),
                 };
                 writeln!(manifest, "{}", serde_json::to_string(&line)?)?;
                 report.moved += 1;
@@ -148,10 +155,7 @@ pub fn apply_for(db: &Db, root: &Path, moves: &[Move], purpose: Purpose, progres
             Err(e) => report.skipped.push((m.rel_path.clone(), format!("{e:#}"))),
         }
     }
-    db.conn.execute(
-        "UPDATE dupe_runs SET moved=?2, bytes=?3 WHERE id=?1",
-        params![run_id, report.moved as i64, report.bytes],
-    )?;
+    db.conn.execute("UPDATE dupe_runs SET moved=?2, bytes=?3 WHERE id=?1", params![run_id, report.moved as i64, report.bytes])?;
     if report.moved == 0 {
         let _ = std::fs::remove_file(run_dir.join("manifest.jsonl"));
         let _ = std::fs::remove_dir(&run_dir);
@@ -164,11 +168,9 @@ fn apply_one(db: &Db, root: &Path, dir: &str, run_id: &str, m: &Move) -> Result<
     // Re-check against the index: the plan may be stale.
     let row: Option<(String, i64, Option<String>)> = db
         .conn
-        .query_row(
-            "SELECT rel_path, size, quarantine_run FROM photos WHERE id=?1 AND missing=0",
-            [m.photo_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .query_row("SELECT rel_path, size, quarantine_run FROM photos WHERE id=?1 AND missing=0", [m.photo_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
     let Some((rel, size, q)) = row else { anyhow::bail!("no longer in the index") };
     if q.is_some() {
@@ -179,11 +181,7 @@ fn apply_one(db: &Db, root: &Path, dir: &str, run_id: &str, m: &Move) -> Result<
         Some(keeper_id) => {
             let keeper: Option<String> = db
                 .conn
-                .query_row(
-                    "SELECT rel_path FROM photos WHERE id=?1 AND missing=0 AND quarantine_run IS NULL",
-                    [keeper_id],
-                    |r| r.get(0),
-                )
+                .query_row("SELECT rel_path FROM photos WHERE id=?1 AND missing=0 AND quarantine_run IS NULL", [keeper_id], |r| r.get(0))
                 .optional()?;
             let Some(keeper) = keeper else { anyhow::bail!("the copy to keep is gone; leaving this one") };
             if !root.join(&keeper).is_file() {
@@ -221,9 +219,8 @@ pub struct UndoReport {
 /// Put every file of a run back where it was.
 pub fn undo(db: &Db, root: &Path, run_id: &str, progress: &dyn Progress) -> Result<UndoReport> {
     let rows: Vec<(i64, String, String)> = {
-        let mut s = db.conn.prepare(
-            "SELECT id, rel_path, original_path FROM photos WHERE quarantine_run=?1 AND original_path IS NOT NULL",
-        )?;
+        let mut s =
+            db.conn.prepare("SELECT id, rel_path, original_path FROM photos WHERE quarantine_run=?1 AND original_path IS NOT NULL")?;
         let v = s.query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         v
     };
@@ -296,12 +293,8 @@ pub fn runs(db: &Db) -> Result<Vec<RunInfo>> {
 }
 
 fn remove_empty_dirs(dir: &Path) {
-    let mut dirs: Vec<PathBuf> = walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_dir())
-        .map(|e| e.into_path())
-        .collect();
+    let mut dirs: Vec<PathBuf> =
+        walkdir::WalkDir::new(dir).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_dir()).map(|e| e.into_path()).collect();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for d in dirs {
         let _ = std::fs::remove_dir(d); // only succeeds when empty

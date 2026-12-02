@@ -27,11 +27,7 @@ impl ThumbStore {
     /// Downscale (never upscale) and write a JPEG; returns the thumbnail image
     /// so callers can reuse it (perceptual hashing works fine at this size).
     pub fn write(&self, hash: &str, img: &DynamicImage) -> Result<DynamicImage> {
-        let thumb = if img.width() > self.size || img.height() > self.size {
-            img.thumbnail(self.size, self.size)
-        } else {
-            img.clone()
-        };
+        let thumb = if img.width() > self.size || img.height() > self.size { img.thumbnail(self.size, self.size) } else { img.clone() };
         let path = self.path_for(hash);
         if !path.exists() {
             std::fs::create_dir_all(path.parent().unwrap())?;
