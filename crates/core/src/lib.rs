@@ -6,6 +6,7 @@
 //! library itself.
 
 pub mod actions;
+pub mod albums;
 pub mod browse;
 pub mod card;
 pub mod config;
@@ -15,7 +16,9 @@ pub mod dupes;
 pub mod hashing;
 pub mod index;
 pub mod media;
+pub mod memories;
 pub mod metadata;
+pub mod places;
 pub mod progress;
 pub mod quality;
 pub mod scan;

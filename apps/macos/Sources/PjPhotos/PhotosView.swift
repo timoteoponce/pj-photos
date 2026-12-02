@@ -24,10 +24,7 @@ struct PhotosView: View {
     @AppStorage("photos.cellSize") private var cellSize: Double = 150
     @State private var search = ""
     @State private var sections: [PhotoSection] = []
-    @State private var urls: [URL] = []
-    @State private var order: [Int64] = []
     @State private var selection = GridSelection()
-    @State private var quickLook: URL?
 
     private var shownCount: Int { sections.reduce(0) { $0 + $1.items.count } }
     /// Rebuild the sections when any input changes.
@@ -40,7 +37,7 @@ struct PhotosView: View {
             } else if sections.isEmpty {
                 ContentUnavailableView.search(text: search)
             } else {
-                grid
+                MediaGrid(sections: sections, selection: $selection)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -67,78 +64,14 @@ struct PhotosView: View {
                 }
                 .frame(width: 110)
                 .help("Thumbnail size")
-                Button(role: .destructive) { deleteSelected() } label: { Label("Delete", systemImage: "trash") }
+                AddToAlbumMenu(ids: selectedIds)
+                Button(role: .destructive) { delete(selectedIds) } label: { Label("Delete", systemImage: "trash") }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .help("Move the selected items to Recently Deleted (⌘⌫). You can restore them from there.")
                     .disabled(selection.ids.isEmpty || model.operation != nil)
             }
         }
-        .quickLookPreview($quickLook, in: urls)
         .task(id: rebuildKey) { rebuild() }
-        .onChange(of: order) { _, ids in selection.keep(only: ids) }
-    }
-
-    // MARK: pieces
-
-    private var grid: some View {
-        ScrollViewReader { _ in
-            ScrollView {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: cellSize, maximum: cellSize * 1.5), spacing: 3)],
-                    alignment: .leading,
-                    spacing: 3,
-                    pinnedViews: [.sectionHeaders]
-                ) {
-                    ForEach(sections) { section in
-                        Section {
-                            ForEach(section.items, id: \.id) { item in cell(item) }
-                        } header: {
-                            SectionHeader(section: section) {
-                                selection.select(section.items.map(\.id), adding: NSEvent.modifierFlags.contains(.command))
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-            }
-            .focusable()
-            .focusEffectDisabled()
-            .onKeyPress(.space) {
-                guard let id = order.first(where: selection.ids.contains),
-                      let item = model.items.first(where: { $0.id == id }) else { return .ignored }
-                open(item)
-                return .handled
-            }
-            .onKeyPress(.escape) {
-                selection.clear()
-                return .handled
-            }
-            .onKeyPress(characters: ["a"], phases: .down) { press in
-                guard press.modifiers.contains(.command) else { return .ignored }
-                selection.select(order, adding: false)
-                return .handled
-            }
-        }
-    }
-
-    private func cell(_ item: MediaItem) -> some View {
-        let pixels: Int = cellSize > 170 ? 512 : 320
-        return PhotoCell(item: item, selected: selection.ids.contains(item.id), maxPixels: pixels)
-            .onTapGesture(count: 2) { open(item) }
-            .onTapGesture { selection.click(item.id, order: order) }
-            .contextMenu { menu(for: item) }
-    }
-
-    @ViewBuilder private func menu(for item: MediaItem) -> some View {
-        Button("Quick Look") { open(item) }
-        Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: item.absPath)) }
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.absPath)]) }
-        Divider()
-        // Right-clicking inside the selection acts on all of it; elsewhere, on that item.
-        let targets = selection.ids.contains(item.id) ? Array(selection.ids) : [item.id]
-        Button(targets.count > 1 ? "Delete \(targets.count) Items" : "Delete") { delete(targets) }
-            .disabled(model.operation != nil)
     }
 
     private var emptyState: some View {
@@ -149,21 +82,14 @@ struct PhotosView: View {
         }
     }
 
-    // MARK: actions
-
     private var subtitle: String {
         guard !model.items.isEmpty else { return "" }
         let n = "\(Format.number(Int64(shownCount))) items"
         return selection.ids.isEmpty ? n : "\(Format.number(Int64(selection.ids.count))) selected · \(n)"
     }
 
-    private func open(_ item: MediaItem) {
-        if !selection.ids.contains(item.id) { selection.select([item.id], adding: false) }
-        quickLook = URL(fileURLWithPath: item.absPath)
-    }
-
-    private func deleteSelected() {
-        delete(order.filter(selection.ids.contains))
+    private var selectedIds: [Int64] {
+        sections.flatMap { $0.items.map(\.id) }.filter(selection.ids.contains)
     }
 
     private func delete(_ ids: [Int64]) {
@@ -183,10 +109,8 @@ struct PhotosView: View {
             return query.isEmpty || item.relPath.lowercased().contains(query)
         }
         sections = grouping == .months ? PhotoSection.byMonth(filtered) : PhotoSection.byFolder(filtered)
-        urls = sections.flatMap { $0.items.map { URL(fileURLWithPath: $0.absPath) } }
-        order = sections.flatMap { $0.items.map(\.id) }
         if UserDefaults.standard.bool(forKey: "debugLayout") {
-            FileHandle.standardError.write(Data("photos: \(model.items.count) items -> \(sections.count) sections, \(urls.count) shown\n".utf8))
+            FileHandle.standardError.write(Data("photos: \(model.items.count) items -> \(sections.count) sections, \(shownCount) shown\n".utf8))
         }
     }
 }

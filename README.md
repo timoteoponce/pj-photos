@@ -37,6 +37,15 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
   full size, plays videos, ←/→ to go through the rest.
   Select with click, ⌘-click, shift-click, a section's "Select" or ⌘A; ⌘⌫ (or right-click → Delete)
   moves the selection to **Recently Deleted**.
+- **Memories:** "N years ago" (this week in each earlier year) plus a daily pick of past events
+  (dated folders like `2023-refugio-volcanes`) and busy months. Only real capture dates count.
+- **Places:** photos with GPS on a map and as cards, grouped by nearest town. Place names come from
+  a bundled GeoNames extract (towns of 1,000+ people, CC BY 4.0), so no coordinates are sent
+  anywhere; the map tiles themselves are Apple Maps. Rebuild the data with `scripts/make-places.py`.
+- **Albums:** right-click photos (or the toolbar) → Add to Album / New Album…. A photo can be in many
+  albums; nothing is copied. Membership follows the photo's content, so it survives moves, restores
+  and rescans, and merging duplicates moves it to the kept copy. Albums are also written to
+  `.pj-photos/albums.json` in the library, readable without the app.
 - **Import:** plug in a camera card (anything with a `DCIM` folder) and the app switches here and
   reads it: new photos are pre-selected, ones already in the library are hidden (or shown dimmed).
   For RAW+JPEG pairs only the JPEG is imported. Import into one `YYYY-MM` folder per month or one
@@ -79,6 +88,8 @@ pj-photos undo <run-id>                  # put a merge or cleanup back
 pj-photos purge [--yes]                  # send all _duplicates/_cleanup runs to the Trash, clear history
 
 pj-photos card                           # what's new on a connected camera card (read-only)
+pj-photos memories                       # today's look-back collections (read-only)
+pj-photos places                         # photos with GPS by nearest town (read-only, offline)
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
 ```
 

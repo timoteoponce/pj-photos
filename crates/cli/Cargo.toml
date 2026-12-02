@@ -9,6 +9,7 @@ name = "pj-photos"
 path = "src/main.rs"
 
 [dependencies]
+chrono = "0.4"
 pj-photos-core = { path = "../core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

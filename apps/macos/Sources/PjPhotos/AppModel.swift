@@ -5,6 +5,9 @@ import PjPhotosCore
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case photos = "Photos"
+    case memories = "Memories"
+    case places = "Places"
+    case albums = "Albums"
     case importCard = "Import"
     case library = "Library"
     case duplicates = "Duplicates"
@@ -16,6 +19,9 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .photos: "photo.on.rectangle.angled"
+        case .memories: "calendar.badge.clock"
+        case .places: "map"
+        case .albums: "rectangle.stack"
         case .importCard: "sdcard"
         case .library: "externaldrive"
         case .duplicates: "square.on.square"
@@ -71,7 +77,17 @@ final class AppModel {
     var runs: [MergeRun] = []
     var cleanupItems: [CleanupItem] = []
     /// Everything in the library for the viewer, newest first.
-    var items: [MediaItem] = []
+    var items: [MediaItem] = [] {
+        didSet { itemsById = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private(set) var itemsById: [Int64: MediaItem] = [:]
+    var albums: [Album] = []
+    var memories: [Memory] = []
+    var places: [PlaceGroup] = []
+    /// Asking for a new album's name: the photos to put in it.
+    var newAlbumRequest: [Int64]?
+    /// Asking for an album's new name.
+    var renameAlbumRequest: (id: Int64, current: String)?
     /// Recently Deleted, most recently deleted first.
     var deletedItems: [MediaItem] = []
     var loadingItems = false
@@ -111,7 +127,71 @@ final class AppModel {
         async let items: Void = loadItems()
         async let deleted: Void = loadDeleted()
         async let card: Void = loadCard()
-        _ = await (status, groups, cleanup, runs, items, deleted, card)
+        async let collections: Void = loadCollections()
+        _ = await (status, groups, cleanup, runs, items, deleted, card, collections)
+    }
+
+    // MARK: albums, memories, places
+
+    func loadCollections() async {
+        guard let lib = library else { return }
+        do {
+            async let a = background { try lib.albums() }
+            async let m = background { try lib.memories() }
+            async let p = background { try lib.places() }
+            (albums, memories, places) = try await (a, m, p)
+        } catch { report(error) }
+    }
+
+    private func loadAlbums() async {
+        guard let lib = library else { return }
+        do { albums = try await background { try lib.albums() } } catch { report(error) }
+    }
+
+    /// Quick album edits: run off the main thread, then reload the albums.
+    private func albumEdit(_ work: @escaping @Sendable (Library) throws -> String?) {
+        guard let lib = library else { return }
+        Task {
+            do {
+                if let text = try await background({ try work(lib) }) { notice = text }
+            } catch { report(error) }
+            await loadAlbums()
+        }
+    }
+
+    func askNewAlbum(with ids: [Int64]) { newAlbumRequest = ids }
+    func askRenameAlbum(_ id: Int64, current: String) { renameAlbumRequest = (id, current) }
+
+    func createAlbum(_ name: String, with ids: [Int64]) {
+        albumEdit { lib in
+            _ = try lib.createAlbum(name: name, photoIds: ids)
+            return ids.isEmpty ? "Created album “\(name)”" : "Created album “\(name)” with \(ids.count) item\(ids.count == 1 ? "" : "s")"
+        }
+    }
+
+    func renameAlbum(_ id: Int64, to name: String) {
+        albumEdit { lib in try lib.renameAlbum(id: id, name: name); return nil }
+    }
+
+    func deleteAlbum(_ id: Int64) {
+        let name = albums.first { $0.id == id }?.name ?? "album"
+        albumEdit { lib in try lib.deleteAlbum(id: id); return "Deleted album “\(name)” (its photos stay in the library)" }
+    }
+
+    func addToAlbum(_ id: Int64, _ ids: [Int64]) {
+        let name = albums.first { $0.id == id }?.name ?? "album"
+        albumEdit { lib in
+            let n = try lib.addToAlbum(id: id, photoIds: ids)
+            let skipped = UInt64(ids.count) - n
+            return "Added \(n) item\(n == 1 ? "" : "s") to “\(name)”" + (skipped > 0 ? " · \(skipped) already there" : "")
+        }
+    }
+
+    func removeFromAlbum(_ id: Int64, _ ids: [Int64]) {
+        albumEdit { lib in
+            let n = try lib.removeFromAlbum(id: id, photoIds: ids)
+            return "Removed \(n) item\(n == 1 ? "" : "s") from the album"
+        }
     }
 
     // MARK: camera cards

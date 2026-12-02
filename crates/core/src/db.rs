@@ -96,6 +96,22 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE photos ADD COLUMN duration REAL;
     "#,
+    // v5: albums. Membership is by content hash, so it survives moves, rescans
+    // and restores; merging duplicates copies it to the kept photo.
+    r#"
+    CREATE TABLE albums (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE album_photos (
+        album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        hash     TEXT NOT NULL,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (album_id, hash)
+    );
+    CREATE INDEX album_photos_hash ON album_photos(hash);
+    "#,
 ];
 
 pub struct Db {

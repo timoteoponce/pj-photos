@@ -23,6 +23,9 @@ struct ContentView: View {
                 Group {
                     switch selection ?? .photos {
                     case .photos: PhotosView()
+                    case .memories: MemoriesView()
+                    case .places: PlacesView()
+                    case .albums: AlbumsView()
                     case .importCard: ImportView()
                     case .library: LibraryView()
                     case .duplicates: DuplicatesView()
@@ -50,6 +53,7 @@ struct ContentView: View {
             .animation(.default, value: model.operation)
         }
         .onChange(of: model.cardArrivals) { selection = .importCard }
+        .modifier(AlbumPrompts())
         .alert(
             "Something went wrong",
             isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })
@@ -65,6 +69,7 @@ struct ContentView: View {
         case .duplicates: model.groups.count
         case .cleanup: model.cleanupItems.count
         case .deleted: model.deletedItems.count
+        case .albums: model.albums.count
         case .importCard:
             model.cardContents.map { c in c.files.filter { $0.status == .new }.count } ?? model.cards.count
         default: 0
@@ -125,5 +130,41 @@ struct NoticeBar: View {
         .padding(.vertical, 8)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// Name prompts for new and renamed albums (asked for from anywhere).
+struct AlbumPrompts: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Album", isPresented: Binding(get: { model.newAlbumRequest != nil }, set: { if !$0 { model.newAlbumRequest = nil } })) {
+                TextField("Album name", text: $name)
+                Button("Create") {
+                    let trimmed = name.trimmingCharacters(in: .whitespaces)
+                    if !trimmed.isEmpty { model.createAlbum(trimmed, with: model.newAlbumRequest ?? []) }
+                    name = ""
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) { name = "" }
+            } message: {
+                let n = model.newAlbumRequest?.count ?? 0
+                Text(n > 0 ? "The \(n) selected item\(n == 1 ? "" : "s") will be added. Nothing is copied." : "An empty album; add photos from Photos with right-click → Add to Album.")
+            }
+            .alert("Rename Album", isPresented: Binding(get: { model.renameAlbumRequest != nil }, set: { if !$0 { model.renameAlbumRequest = nil } })) {
+                TextField("Album name", text: $name)
+                Button("Rename") {
+                    let trimmed = name.trimmingCharacters(in: .whitespaces)
+                    if let r = model.renameAlbumRequest, !trimmed.isEmpty { model.renameAlbum(r.id, to: trimmed) }
+                    name = ""
+                }
+                .keyboardShortcut(.defaultAction)
+                Button("Cancel", role: .cancel) { name = "" }
+            }
+            .onChange(of: model.renameAlbumRequest?.id) { _, id in
+                if id != nil { name = model.renameAlbumRequest?.current ?? "" }
+            }
     }
 }

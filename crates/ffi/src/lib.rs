@@ -11,7 +11,7 @@ use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
 use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::thumbs::ThumbStore;
-use pj_photos_core::{browse, snapshot, video, AppPaths, Config, Db, Progress};
+use pj_photos_core::{albums, browse, memories, places, snapshot, video, AppPaths, Config, Db, Progress};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -388,6 +388,33 @@ pub struct ClearResult {
     pub failed: Vec<SkippedFile>,
 }
 
+#[derive(uniffi::Record)]
+pub struct Album {
+    pub id: i64,
+    pub name: String,
+    pub created_at: String,
+    /// Present photos, newest first.
+    pub photo_ids: Vec<i64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Memory {
+    pub key: String,
+    pub title: String,
+    pub subtitle: String,
+    pub photo_ids: Vec<i64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlaceGroup {
+    pub name: String,
+    pub region: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub photo_ids: Vec<i64>,
+}
+
 // ---------- the library ----------
 
 #[derive(uniffi::Object)]
@@ -660,6 +687,60 @@ impl Library {
             bytes: r.bytes,
             failed: r.failed.into_iter().map(|(path, reason)| SkippedFile { path, reason }).collect(),
         })
+    }
+
+    // ----- albums, memories, places -----
+
+    pub fn albums(&self) -> R<Vec<Album>> {
+        Ok(albums::list(&self.db()?)?
+            .into_iter()
+            .map(|a| Album { id: a.id, name: a.name, created_at: a.created_at, photo_ids: a.photo_ids })
+            .collect())
+    }
+
+    pub fn create_album(&self, name: String, photo_ids: Vec<i64>) -> R<i64> {
+        Ok(albums::create(&self.db()?, &self.cfg().library_root, &name, &photo_ids)?)
+    }
+
+    pub fn rename_album(&self, id: i64, name: String) -> R<()> {
+        Ok(albums::rename(&self.db()?, &self.cfg().library_root, id, &name)?)
+    }
+
+    /// The album only; its photos stay in the library.
+    pub fn delete_album(&self, id: i64) -> R<()> {
+        Ok(albums::delete(&self.db()?, &self.cfg().library_root, id)?)
+    }
+
+    pub fn add_to_album(&self, id: i64, photo_ids: Vec<i64>) -> R<u64> {
+        Ok(albums::add(&self.db()?, &self.cfg().library_root, id, &photo_ids)?)
+    }
+
+    pub fn remove_from_album(&self, id: i64, photo_ids: Vec<i64>) -> R<u64> {
+        Ok(albums::remove(&self.db()?, &self.cfg().library_root, id, &photo_ids)?)
+    }
+
+    /// Look-back collections for today.
+    pub fn memories(&self) -> R<Vec<Memory>> {
+        let today = chrono::Local::now().date_naive();
+        Ok(memories::memories(&self.db()?, today)?
+            .into_iter()
+            .map(|m| Memory { key: m.key, title: m.title, subtitle: m.subtitle, photo_ids: m.photo_ids })
+            .collect())
+    }
+
+    /// Photos with GPS grouped by nearest town (named offline).
+    pub fn places(&self) -> R<Vec<PlaceGroup>> {
+        Ok(places::groups(&self.db()?)?
+            .into_iter()
+            .map(|g| PlaceGroup {
+                name: g.place.name,
+                region: g.place.region,
+                country: g.place.country,
+                lat: g.lat,
+                lon: g.lon,
+                photo_ids: g.photo_ids,
+            })
+            .collect())
     }
 
     // ----- camera cards -----

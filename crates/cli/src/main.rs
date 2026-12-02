@@ -114,6 +114,10 @@ enum Cmd {
     /// Read connected camera cards and show what's new (read-only; import
     /// from the app).
     Card,
+    /// Look-back collections for today (read-only).
+    Memories,
+    /// Photos with GPS, grouped by nearest town (read-only, offline).
+    Places,
     /// Summary of the index and recent jobs.
     Status {
         /// Also list files that failed to index.
@@ -383,6 +387,18 @@ fn main() -> Result<()> {
                 let rem = card::removable(&scan, &st);
                 let bytes: u64 = rem.iter().map(|&i| scan.files[i].size).sum();
                 println!("  removable now   : {} files ({})", rem.len(), HumanBytes(bytes));
+            }
+        }
+        Cmd::Memories => {
+            let db = Db::open(&paths.db_file())?;
+            for m in pj_photos_core::memories::memories(&db, chrono::Local::now().date_naive())? {
+                println!("{:<28} {}", m.title, m.subtitle);
+            }
+        }
+        Cmd::Places => {
+            let db = Db::open(&paths.db_file())?;
+            for g in pj_photos_core::places::groups(&db)? {
+                println!("{:>5}  {}, {}, {}", g.photo_ids.len(), g.place.name, g.place.region, g.place.country);
             }
         }
         Cmd::Status { errors } => {

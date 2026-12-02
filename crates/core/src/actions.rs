@@ -227,6 +227,9 @@ fn apply_one(db: &Db, root: &Path, dir: &str, run_id: &str, m: &Move) -> Result<
         "UPDATE photos SET original_path=rel_path, rel_path=?2, quarantine_run=?3, merged_into=?4 WHERE id=?1",
         params![m.photo_id, to, run_id, m.keeper_id],
     )?;
+    if let Some(keeper_id) = m.keeper_id {
+        crate::albums::copy_membership(db, m.photo_id, keeper_id)?;
+    }
     Ok(Some((to, keeper)))
 }
 
