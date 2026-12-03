@@ -5,6 +5,7 @@ import PjPhotosCore
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     case photos = "Photos"
+    case people = "People"
     case memories = "Memories"
     case places = "Places"
     case albums = "Albums"
@@ -19,6 +20,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .photos: "photo.on.rectangle.angled"
+        case .people: "person.2"
         case .memories: "calendar.badge.clock"
         case .places: "map"
         case .albums: "rectangle.stack"
@@ -84,6 +86,9 @@ final class AppModel {
     var albums: [Album] = []
     var memories: [Memory] = []
     var places: [PlaceGroup] = []
+    var people: [Person] = []
+    var peopleStatus: PeopleStatus?
+    var faceQuestions: [FaceQuestion] = []
     /// Asking for a new album's name: the photos to put in it.
     var newAlbumRequest: [Int64]?
     /// Asking for an album's new name.
@@ -128,7 +133,72 @@ final class AppModel {
         async let deleted: Void = loadDeleted()
         async let card: Void = loadCard()
         async let collections: Void = loadCollections()
-        _ = await (status, groups, cleanup, runs, items, deleted, card, collections)
+        async let people: Void = loadPeople()
+        _ = await (status, groups, cleanup, runs, items, deleted, card, collections, people)
+    }
+
+    // MARK: people
+
+    func loadPeople() async {
+        guard let lib = library else { return }
+        do {
+            async let p = background { try lib.people() }
+            async let s = background { try lib.peopleStatus() }
+            async let q = background { try lib.faceQuestions(limit: 60) }
+            (people, peopleStatus, faceQuestions) = try await (p, s, q)
+        } catch { report(error) }
+    }
+
+    func findPeople() {
+        guard let lib = library else { return }
+        let relay = makeRelay()
+        runOperation("Finding people") {
+            try lib.findPeople(listener: relay)
+        } done: { model, r in
+            var text = "Checked \(r.photos) photo\(r.photos == 1 ? "" : "s"), found \(r.faces) face\(r.faces == 1 ? "" : "s")"
+            if r.newPeople > 0 { text += " · \(r.newPeople) new \(r.newPeople == 1 ? "person" : "people") to name" }
+            if r.cancelled { text = "Stopped — " + text + ". Find People again to continue." }
+            model.notice = text
+        }
+    }
+
+    /// Quick people edits off the main thread, then reload People.
+    func peopleEdit(_ work: @escaping @Sendable (Library) throws -> String?) {
+        guard let lib = library else { return }
+        Task {
+            do {
+                if let text = try await background({ try work(lib) }) { notice = text }
+            } catch { report(error) }
+            await loadPeople()
+        }
+    }
+
+    /// Answers don't reload after each click (the review sheet moves on); call when done.
+    func answerSame(_ a: Int64, _ b: Int64, same: Bool) async {
+        guard let lib = library else { return }
+        do { _ = try await background { try lib.answerSamePerson(a: a, b: b, same: same) } } catch { report(error) }
+    }
+
+    func answerIsPerson(face: Int64, person: Int64, yes: Bool) async {
+        guard let lib = library else { return }
+        do { try await background { try lib.answerIsPerson(faceId: face, person: person, yes: yes) } } catch { report(error) }
+    }
+
+    func namePerson(_ id: Int64, _ name: String) async {
+        guard let lib = library else { return }
+        do { _ = try await background { try lib.namePerson(id: id, name: name) } } catch { report(error) }
+    }
+
+    func hidePerson(_ id: Int64, _ hidden: Bool) {
+        peopleEdit { lib in try lib.hidePerson(id: id, hidden: hidden); return nil }
+    }
+
+    func removeFromPerson(_ person: Int64, _ ids: [Int64]) {
+        let name = people.first { $0.id == person }?.name ?? "this person"
+        peopleEdit { lib in
+            let n = try lib.removeFromPerson(person: person, photoIds: ids)
+            return "Removed \(n) face\(n == 1 ? "" : "s") from \(name)"
+        }
     }
 
     // MARK: albums, memories, places

@@ -25,6 +25,9 @@ run = "cargo run --release -p pj-photos-cli -- scan"
 description = "Build and install pj-photos into ~/.local/bin, then free the build folder"
 run = """
 cargo build --release -p pj-photos-cli
+scripts/fetch-models.sh
+mkdir -p "$HOME/Library/Application Support/pj-photos/models"
+cp models/*.onnx "$HOME/Library/Application Support/pj-photos/models/"
 cp target/release/pj-photos ~/.local/bin/.pj-photos.new && mv -f ~/.local/bin/.pj-photos.new ~/.local/bin/pj-photos
 cargo clean
 """

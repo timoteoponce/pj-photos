@@ -13,6 +13,7 @@ pub mod config;
 pub mod db;
 pub mod decode;
 pub mod dupes;
+pub mod faces;
 pub mod hashing;
 pub mod index;
 pub mod media;

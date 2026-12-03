@@ -8,6 +8,7 @@
 use pj_photos_core::actions;
 use pj_photos_core::card::{self, CardScan};
 use pj_photos_core::dupes::{self, DupKind, DupeOptions, Group};
+use pj_photos_core::faces::{self, model::FaceModels, people};
 use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::thumbs::ThumbStore;
@@ -415,6 +416,58 @@ pub struct PlaceGroup {
     pub photo_ids: Vec<i64>,
 }
 
+#[derive(uniffi::Record)]
+pub struct PeopleStatus {
+    pub models_found: bool,
+    pub photos_scanned: u64,
+    pub photos_pending: u64,
+    pub faces: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct Person {
+    pub id: i64,
+    /// None: a group not named yet.
+    pub name: Option<String>,
+    pub hidden: bool,
+    pub faces: u64,
+    /// Photos they're in, newest first.
+    pub photo_ids: Vec<i64>,
+    pub picture: Option<String>,
+}
+
+#[derive(uniffi::Enum, Clone, Copy, PartialEq)]
+pub enum QuestionKind {
+    /// Is person `unknown_person` the same as `known_person`?
+    SamePerson,
+    /// Is face `face_id` really `known_person`?
+    IsPerson,
+}
+
+/// Left: the doubtful one (a group or a single face); right: who it may be.
+#[derive(uniffi::Record)]
+pub struct FaceQuestion {
+    pub kind: QuestionKind,
+    pub unknown_person: Option<i64>,
+    pub face_id: Option<i64>,
+    pub unknown_picture: String,
+    /// Photo the left face comes from (IsPerson).
+    pub photo_id: Option<i64>,
+    pub known_person: i64,
+    pub known_name: Option<String>,
+    pub known_picture: String,
+    pub similarity: f32,
+}
+
+#[derive(uniffi::Record)]
+pub struct FindPeopleResult {
+    pub photos: u64,
+    pub faces: u64,
+    pub joined: u64,
+    pub new_people: u64,
+    pub cancelled: bool,
+}
+
 // ---------- the library ----------
 
 #[derive(uniffi::Object)]
@@ -465,6 +518,11 @@ impl Library {
             video_posters =
                 video::backfill(&db, &cfg.library_root, &self.thumbs(), &video::SystemPosters, cfg.thumb_size, &self.cancel, bridge)?.done;
             quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, bridge)?.analyzed;
+            if faces::model::locate(&self.paths.data_dir).is_some() && !self.cancel.load(Ordering::SeqCst) {
+                if let Err(e) = self.find_people_locked(bridge) {
+                    bridge.message(&format!("Finding people failed: {e}"));
+                }
+            }
         }
         let mut snapshot_saved = false;
         if !r.cancelled && (r.indexed > 0 || r.new > 0 || r.vanished > 0 || quality_checked > 0 || video_posters > 0) {
@@ -526,6 +584,33 @@ impl Library {
             removable: removable.len() as u64,
             removable_raw: removable.iter().filter(|&&i| statuses[i] == card::Status::RawWithJpeg).count() as u64,
         })
+    }
+
+    fn crops(&self) -> PathBuf {
+        faces::crops_dir(&self.paths.thumbs_dir())
+    }
+
+    /// Find faces in new photos and group them. The caller holds `exclusive()`.
+    fn find_people_locked(&self, bridge: &Bridge) -> R<FindPeopleResult> {
+        let Some(dir) = faces::model::locate(&self.paths.data_dir) else {
+            return Err(PjError::Failed { message: "the face models are missing (run scripts/fetch-models.sh)".into() });
+        };
+        bridge.phase("Loading face models", None);
+        let models = FaceModels::load(&dir)?;
+        let db = self.db()?;
+        let cfg = self.cfg();
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(2);
+        let r = faces::analyze(
+            &db,
+            &cfg.library_root,
+            &models,
+            &self.crops(),
+            faces::AnalyzeOptions { threads, limit: None },
+            &self.cancel,
+            bridge,
+        )?;
+        let c = people::cluster(&db, bridge)?;
+        Ok(FindPeopleResult { photos: r.photos, faces: r.faces, joined: c.joined, new_people: c.new_people, cancelled: r.cancelled })
     }
 
     fn db(&self) -> R<Db> {
@@ -741,6 +826,109 @@ impl Library {
                 photo_ids: g.photo_ids,
             })
             .collect())
+    }
+
+    // ----- people -----
+
+    pub fn people_status(&self) -> R<PeopleStatus> {
+        let db = self.db()?;
+        let (scanned, faces_n) = people::stats(&db)?;
+        Ok(PeopleStatus {
+            models_found: faces::model::locate(&self.paths.data_dir).is_some(),
+            photos_scanned: scanned,
+            photos_pending: faces::pending_count(&db)?,
+            faces: faces_n,
+        })
+    }
+
+    /// Find faces in photos not looked at yet, then group them. Long; resumable.
+    pub fn find_people(&self, listener: Arc<dyn ProgressListener>) -> R<FindPeopleResult> {
+        let _busy = self.exclusive()?;
+        self.find_people_locked(&Bridge::new(listener))
+    }
+
+    /// Named people first, then unnamed groups (biggest first). Includes hidden ones.
+    pub fn people(&self) -> R<Vec<Person>> {
+        let crops = self.crops();
+        Ok(people::list(&self.db()?)?
+            .into_iter()
+            .map(|p| Person {
+                id: p.id,
+                name: p.name,
+                hidden: p.hidden,
+                faces: p.faces,
+                photo_ids: p.photo_ids,
+                picture: p.cover.map(|c| crops.join(c).to_string_lossy().into()),
+            })
+            .collect())
+    }
+
+    pub fn face_questions(&self, limit: u32) -> R<Vec<FaceQuestion>> {
+        let db = self.db()?;
+        let crops = self.crops();
+        let pic = |c: &str| crops.join(c).to_string_lossy().into_owned();
+        let list = people::list(&db)?;
+        let by_id: std::collections::HashMap<i64, &people::Person> = list.iter().map(|p| (p.id, p)).collect();
+        let mut out = Vec::new();
+        for q in people::questions(&db, limit as usize)? {
+            match q {
+                people::Question::Same { a, b, similarity } => {
+                    let (Some(pa), Some(pb)) = (by_id.get(&a), by_id.get(&b)) else { continue };
+                    let (Some(ca), Some(cb)) = (&pa.cover, &pb.cover) else { continue };
+                    out.push(FaceQuestion {
+                        kind: QuestionKind::SamePerson,
+                        unknown_person: Some(a),
+                        face_id: None,
+                        unknown_picture: pic(ca),
+                        photo_id: None,
+                        known_person: b,
+                        known_name: pb.name.clone(),
+                        known_picture: pic(cb),
+                        similarity,
+                    });
+                }
+                people::Question::IsPerson { face, person, similarity } => {
+                    let (Some(f), Some(p)) = (people::face(&db, face)?, by_id.get(&person)) else { continue };
+                    let Some(cp) = &p.cover else { continue };
+                    out.push(FaceQuestion {
+                        kind: QuestionKind::IsPerson,
+                        unknown_person: None,
+                        face_id: Some(face),
+                        unknown_picture: pic(&f.crop),
+                        photo_id: Some(f.photo_id),
+                        known_person: person,
+                        known_name: p.name.clone(),
+                        known_picture: pic(cp),
+                        similarity,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Returns the person that remains.
+    pub fn answer_same_person(&self, a: i64, b: i64, same: bool) -> R<i64> {
+        Ok(people::answer_same(&self.db()?, a, b, same)?)
+    }
+
+    pub fn answer_is_person(&self, face_id: i64, person: i64, yes: bool) -> R<()> {
+        Ok(people::answer_face(&self.db()?, face_id, person, yes)?)
+    }
+
+    /// Name someone. A name already in use means the same person: they're merged.
+    /// Returns the person that has the name.
+    pub fn name_person(&self, id: i64, name: String) -> R<i64> {
+        Ok(people::set_name(&self.db()?, id, &name)?)
+    }
+
+    pub fn hide_person(&self, id: i64, hidden: bool) -> R<()> {
+        Ok(people::set_hidden(&self.db()?, id, hidden)?)
+    }
+
+    /// "Not this person" in these photos.
+    pub fn remove_from_person(&self, person: i64, photo_ids: Vec<i64>) -> R<u64> {
+        Ok(people::remove_photos(&self.db()?, person, &photo_ids)?)
     }
 
     // ----- camera cards -----

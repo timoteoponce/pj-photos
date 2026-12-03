@@ -112,6 +112,41 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX album_photos_hash ON album_photos(hash);
     "#,
+    // v6: faces and people
+    r#"
+    CREATE TABLE face_scans (
+        photo_id   INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+        hash       TEXT NOT NULL,                        -- content scanned (re-scan if it changes)
+        version    INTEGER NOT NULL,                     -- faces::VERSION
+        faces      INTEGER NOT NULL,
+        error      TEXT,
+        scanned_at TEXT NOT NULL
+    );
+    CREATE TABLE people (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT,                                 -- NULL: a group not named yet
+        hidden     INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE faces (
+        id        INTEGER PRIMARY KEY,
+        photo_id  INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,  -- 0..1 of the photo
+        score     REAL NOT NULL,
+        embedding BLOB NOT NULL,                         -- 128 × f32 little-endian, unit length
+        crop      TEXT NOT NULL,                         -- face picture, relative to the faces folder
+        person_id INTEGER REFERENCES people(id) ON DELETE SET NULL,
+        confirmed INTEGER NOT NULL DEFAULT 0             -- the user said yes
+    );
+    CREATE INDEX faces_photo ON faces(photo_id);
+    CREATE INDEX faces_person ON faces(person_id);
+    CREATE TABLE people_not_same (                       -- answered "not the same person"
+        a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b)
+    );
+    CREATE TABLE face_not_person (                       -- answered "this isn't them"
+        face_id INTEGER NOT NULL, person_id INTEGER NOT NULL, PRIMARY KEY (face_id, person_id)
+    );
+    "#,
 ];
 
 pub struct Db {

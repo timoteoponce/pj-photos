@@ -9,3 +9,5 @@ apps/macos/Sources/PjPhotosCore/pj_photos_ffi.swift
 # SwiftPM / app bundle
 apps/macos/.build/
 apps/macos/build/
+# face models (scripts/fetch-models.sh)
+/models/

@@ -23,6 +23,7 @@ struct ContentView: View {
                 Group {
                     switch selection ?? .photos {
                     case .photos: PhotosView()
+                    case .people: PeopleView()
                     case .memories: MemoriesView()
                     case .places: PlacesView()
                     case .albums: AlbumsView()
@@ -70,6 +71,7 @@ struct ContentView: View {
         case .cleanup: model.cleanupItems.count
         case .deleted: model.deletedItems.count
         case .albums: model.albums.count
+        case .people: model.faceQuestions.count
         case .importCard:
             model.cardContents.map { c in c.files.filter { $0.status == .new }.count } ?? model.cards.count
         default: 0

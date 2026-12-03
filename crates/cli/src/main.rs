@@ -114,6 +114,15 @@ enum Cmd {
     /// Read connected camera cards and show what's new (read-only; import
     /// from the app).
     Card,
+    /// Find faces and group them into people.
+    People {
+        /// Only scan this many photos (newest first) this time.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Folder with the face models (default: found automatically).
+        #[arg(long)]
+        models: Option<PathBuf>,
+    },
     /// Look-back collections for today (read-only).
     Memories,
     /// Photos with GPS, grouped by nearest town (read-only, offline).
@@ -388,6 +397,33 @@ fn main() -> Result<()> {
                 let bytes: u64 = rem.iter().map(|&i| scan.files[i].size).sum();
                 println!("  removable now   : {} files ({})", rem.len(), HumanBytes(bytes));
             }
+        }
+        Cmd::People { limit, models } => {
+            use pj_photos_core::faces::{self, model, people};
+            let dir = models
+                .or_else(|| model::locate(&paths.data_dir))
+                .ok_or_else(|| anyhow::anyhow!("face models not found; run scripts/fetch-models.sh and pass --models <dir>"))?;
+            let m = model::FaceModels::load(&dir)?;
+            let db = Db::open(&paths.db_file())?;
+            let crops = faces::crops_dir(&paths.thumbs_dir());
+            let cancel = AtomicBool::new(false);
+            let t = std::time::Instant::now();
+            let r = faces::analyze(
+                &db,
+                &config.library_root,
+                &m,
+                &crops,
+                faces::AnalyzeOptions { threads: config.read_threads.max(4), limit },
+                &cancel,
+                &TermProgress::default(),
+            )?;
+            println!("{} photos scanned, {} faces, {} failed in {:.0?}", r.photos, r.faces, r.failed, t.elapsed());
+            let c = people::cluster(&db, &TermProgress::default())?;
+            println!("{} faces joined people, {} new groups", c.joined, c.new_people);
+            for p in people::list(&db)?.iter().take(25) {
+                println!("{:>5} faces {:>5} photos  {}", p.faces, p.photo_ids.len(), p.name.as_deref().unwrap_or("(unnamed)"));
+            }
+            println!("questions: {:?}", people::questions(&db, 10)?);
         }
         Cmd::Memories => {
             let db = Db::open(&paths.db_file())?;

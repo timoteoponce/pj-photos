@@ -37,6 +37,12 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
   full size, plays videos, ←/→ to go through the rest.
   Select with click, ⌘-click, shift-click, a section's "Select" or ⌘A; ⌘⌫ (or right-click → Delete)
   moves the selection to **Recently Deleted**.
+- **People:** faces found in every photo and grouped by who they are. Type a name under a face;
+  "Review" asks one question at a time: "Who is this?", "Is this Ana?", "Are these the same
+  person?" (Y / N / S keys). Answers are remembered, and new photos join named people
+  automatically. Right-click photos of a person → "Not Ana" to fix mistakes; "Hide" groups of
+  strangers. Runs on this Mac only (YuNet + SFace models from OpenCV's model zoo, via `tract`);
+  about 20 minutes for 26k photos the first time, then only new photos during each scan.
 - **Memories:** "N years ago" (this week in each earlier year) plus a daily pick of past events
   (dated folders like `2023-refugio-volcanes`) and busy months. Only real capture dates count.
 - **Places:** photos with GPS on a map and as cards, grouped by nearest town. Place names come from
@@ -88,6 +94,7 @@ pj-photos undo <run-id>                  # put a merge or cleanup back
 pj-photos purge [--yes]                  # send all _duplicates/_cleanup runs to the Trash, clear history
 
 pj-photos card                           # what's new on a connected camera card (read-only)
+pj-photos people [--limit 300]           # find faces and group them (needs scripts/fetch-models.sh)
 pj-photos memories                       # today's look-back collections (read-only)
 pj-photos places                         # photos with GPS by nearest town (read-only, offline)
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
