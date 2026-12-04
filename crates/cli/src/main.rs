@@ -125,8 +125,14 @@ enum Cmd {
     },
     /// Look-back collections for today (read-only).
     Memories,
-    /// Photos with GPS, grouped by nearest town (read-only, offline).
-    Places,
+    /// Photos with a place, grouped by nearest town (offline). Also reads
+    /// older videos' locations once and refreshes estimated places (database
+    /// only; photo files and their own GPS are never changed).
+    Places {
+        /// Also list folder suggestions.
+        #[arg(long)]
+        suggest: bool,
+    },
     /// Summary of the index and recent jobs.
     Status {
         /// Also list files that failed to index.
@@ -431,10 +437,23 @@ fn main() -> Result<()> {
                 println!("{:<28} {}", m.title, m.subtitle);
             }
         }
-        Cmd::Places => {
+        Cmd::Places { suggest } => {
+            use pj_photos_core::places;
             let db = Db::open(&paths.db_file())?;
-            for g in pj_photos_core::places::groups(&db)? {
-                println!("{:>5}  {}, {}, {}", g.photo_ids.len(), g.place.name, g.place.region, g.place.country);
+            let videos = pj_photos_core::video::recover_locations(&db, &config.library_root, &pj_photos_core::NoProgress)?;
+            let e = places::estimate(&db)?;
+            println!("videos located: {videos} · estimated: {} nearby in time, {} by folder\n", e.nearby, e.folder);
+            for g in places::groups(&db)? {
+                println!("{:>5} ({:>4} est.)  {}, {}, {}", g.photo_ids.len(), g.estimated, g.place.name, g.place.region, g.place.country);
+            }
+            if suggest {
+                println!("\nsuggestions:");
+                for s in places::suggestions(&db)? {
+                    println!(
+                        "{:>5}  {:<40} → {}, {}, {}  ({:?})",
+                        s.unplaced, s.folder, s.place.name, s.place.region, s.place.country, s.reason
+                    );
+                }
             }
         }
         Cmd::Status { errors } => {

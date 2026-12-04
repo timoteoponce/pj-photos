@@ -12,7 +12,7 @@ use pj_photos_core::faces::{self, model::FaceModels, people};
 use pj_photos_core::quality::{self, JunkKind};
 use pj_photos_core::scan::{ScanOptions, Scanner};
 use pj_photos_core::thumbs::ThumbStore;
-use pj_photos_core::{albums, browse, memories, places, snapshot, video, AppPaths, Config, Db, Progress};
+use pj_photos_core::{albums, browse, memories, places, snapshot, video, AppPaths, Config, Db, NoProgress, Progress};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -414,6 +414,56 @@ pub struct PlaceGroup {
     pub lat: f64,
     pub lon: f64,
     pub photo_ids: Vec<i64>,
+    /// How many have an estimated place (no GPS of their own).
+    pub estimated: u32,
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct PlaceChoice {
+    pub name: String,
+    pub region: String,
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlaceSuggestion {
+    pub folder: String,
+    /// Photos in the folder with no place yet.
+    pub unplaced: u32,
+    pub place: PlaceChoice,
+    /// Why we think so, in words.
+    pub reason: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct FolderPlaces {
+    pub folder: String,
+    pub unplaced: u32,
+    pub total: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlacesUpdate {
+    /// Videos whose own recorded location was read.
+    pub videos: u64,
+    /// Photos placed because one with GPS was taken shortly before or after.
+    pub nearby: u64,
+    /// Photos placed by the place chosen for their folder.
+    pub by_folder: u64,
+}
+
+fn choice(f: places::Found) -> PlaceChoice {
+    PlaceChoice { name: f.place.name, region: f.place.region, country: f.place.country, lat: f.lat, lon: f.lon }
+}
+
+fn found(c: &PlaceChoice) -> places::Found {
+    places::Found {
+        place: places::Place { name: c.name.clone(), region: c.region.clone(), country: c.country.clone() },
+        lat: c.lat,
+        lon: c.lon,
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -518,6 +568,8 @@ impl Library {
             video_posters =
                 video::backfill(&db, &cfg.library_root, &self.thumbs(), &video::SystemPosters, cfg.thumb_size, &self.cancel, bridge)?.done;
             quality_checked = quality::analyze(&db, &self.thumbs(), &self.cancel, bridge)?.analyzed;
+            video::recover_locations(&db, &cfg.library_root, bridge)?;
+            places::estimate(&db)?;
             if faces::model::locate(&self.paths.data_dir).is_some() && !self.cancel.load(Ordering::SeqCst) {
                 if let Err(e) = self.find_people_locked(bridge) {
                     bridge.message(&format!("Finding people failed: {e}"));
@@ -824,8 +876,63 @@ impl Library {
                 lat: g.lat,
                 lon: g.lon,
                 photo_ids: g.photo_ids,
+                estimated: g.estimated as u32,
             })
             .collect())
+    }
+
+    /// Read locations of older videos (once) and recompute estimated places.
+    /// Never changes a photo's own GPS.
+    pub fn update_places(&self) -> R<PlacesUpdate> {
+        let db = self.db()?;
+        let videos = video::recover_locations(&db, &self.cfg().library_root, &NoProgress)?;
+        let e = places::estimate(&db)?;
+        Ok(PlacesUpdate { videos, nearby: e.nearby, by_folder: e.folder })
+    }
+
+    /// "Were the photos in this folder taken in …?"
+    pub fn place_suggestions(&self) -> R<Vec<PlaceSuggestion>> {
+        Ok(places::suggestions(&self.db()?)?
+            .into_iter()
+            .map(|s| PlaceSuggestion {
+                reason: match s.reason {
+                    places::Reason::FolderName => "The folder is named after it".to_string(),
+                    places::Reason::MostPhotos(n) => format!("{n} photos in this folder were taken there"),
+                },
+                folder: s.folder,
+                unplaced: s.unplaced as u32,
+                place: PlaceChoice { name: s.place.name, region: s.place.region, country: s.place.country, lat: s.lat, lon: s.lon },
+            })
+            .collect())
+    }
+
+    /// The photos in `folder` were taken at `place` (or, with nil, don't ask again).
+    pub fn set_folder_place(&self, folder: String, place: Option<PlaceChoice>) -> R<PlacesUpdate> {
+        let e = places::set_folder_place(&self.db()?, &folder, place.as_ref().map(found).as_ref())?;
+        Ok(PlacesUpdate { videos: 0, nearby: e.nearby, by_folder: e.folder })
+    }
+
+    pub fn clear_folder_place(&self, folder: String) -> R<()> {
+        places::clear_folder_place(&self.db()?, &folder)?;
+        Ok(())
+    }
+
+    pub fn folder_place(&self, folder: String) -> R<Option<PlaceChoice>> {
+        Ok(places::folder_place(&self.db()?, &folder)?.map(choice))
+    }
+
+    /// Folders with photos that have no place, biggest first.
+    pub fn unplaced_folders(&self) -> R<Vec<FolderPlaces>> {
+        Ok(places::unplaced_folders(&self.db()?)?
+            .into_iter()
+            .map(|(folder, u, t)| FolderPlaces { folder, unplaced: u as u32, total: t as u32 })
+            .collect())
+    }
+
+    /// Towns by name (offline), the library's countries first.
+    pub fn search_places(&self, query: String) -> R<Vec<PlaceChoice>> {
+        let prefer = places::home_countries(&self.db()?)?;
+        Ok(places::search(&query, &prefer, 30).into_iter().map(choice).collect())
     }
 
     // ----- people -----

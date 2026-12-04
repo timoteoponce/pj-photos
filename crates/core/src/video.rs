@@ -13,7 +13,7 @@ use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime};
 use image::DynamicImage;
 use rayon::prelude::*;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,6 +30,9 @@ pub struct VideoMeta {
     pub duration: Option<f64>,
     /// When the camera says it was recorded (local time).
     pub created: Option<NaiveDateTime>,
+    /// Where it was recorded (ISO 6709 in `udta/©xyz` or Apple's location key).
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
 }
 
 /// Read size, duration and recording time from an MP4/QuickTime file.
@@ -142,10 +145,87 @@ fn parse_moov(moov: &[u8]) -> VideoMeta {
                     (m.width, m.height) = if rotated { (Some(h), Some(w)) } else { (Some(w), Some(h)) };
                 }
             }
+            b"udta" => {
+                if let Some((_, xyz)) = children(body).into_iter().find(|(k, _)| *k == b"\xa9xyz") {
+                    // u16 length, u16 language, then the text.
+                    let n = be16(xyz, 0).unwrap_or(0) as usize;
+                    if let Some(text) = xyz.get(4..4 + n) {
+                        set_location(&mut m, text);
+                    }
+                }
+            }
+            b"meta" => apple_location(&mut m, body),
             _ => {}
         }
     }
     m
+}
+
+fn be16(b: &[u8], at: usize) -> Option<u16> {
+    b.get(at..at + 2).map(|s| u16::from_be_bytes(s.try_into().unwrap()))
+}
+
+fn set_location(m: &mut VideoMeta, text: &[u8]) {
+    if m.lat.is_some() {
+        return;
+    }
+    if let Some((lat, lon)) = std::str::from_utf8(text).ok().and_then(parse_iso6709) {
+        (m.lat, m.lon) = (Some(lat), Some(lon));
+    }
+}
+
+/// QuickTime metadata (`moov/meta`): `keys` names the entries, `ilst` holds
+/// their values by 1-based index; we want `com.apple.quicktime.location.ISO6709`.
+fn apple_location(m: &mut VideoMeta, meta: &[u8]) {
+    // In MP4 files `meta` is a full box (4 bytes of version/flags first).
+    let mut kids = children(meta);
+    if !kids.iter().any(|(k, _)| *k == b"keys") {
+        kids = meta.get(4..).map(children).unwrap_or_default();
+    }
+    let Some((_, keys)) = kids.iter().find(|(k, _)| *k == b"keys") else { return };
+    let Some((_, ilst)) = kids.iter().find(|(k, _)| *k == b"ilst") else { return };
+    let count = be32(keys, 4).unwrap_or(0) as usize;
+    let mut p = 8;
+    let mut wanted = None;
+    for i in 1..=count {
+        let Some(size) = be32(keys, p).map(|s| s as usize) else { break };
+        if size < 8 || p + size > keys.len() {
+            break;
+        }
+        if &keys[p + 8..p + size] == b"com.apple.quicktime.location.ISO6709" {
+            wanted = Some(i as u32);
+            break;
+        }
+        p += size;
+    }
+    let Some(index) = wanted else { return };
+    for (kind, item) in children(ilst) {
+        if u32::from_be_bytes(kind.try_into().unwrap()) != index {
+            continue;
+        }
+        if let Some((_, data)) = children(item).into_iter().find(|(k, _)| *k == b"data") {
+            // type (4) + locale (4), then the value.
+            if let Some(text) = data.get(8..) {
+                set_location(m, text);
+            }
+        }
+    }
+}
+
+/// `+48.8584+002.2945+035.000/` (decimal degrees, optional altitude) → (lat, lon).
+/// Rejects 0,0 (a camera with no fix) and out-of-range values.
+pub fn parse_iso6709(s: &str) -> Option<(f64, f64)> {
+    let s = s.trim().trim_end_matches('\0').trim_end_matches('/');
+    let b = s.as_bytes();
+    let mut starts: Vec<usize> = (0..b.len()).filter(|&i| b[i] == b'+' || b[i] == b'-').collect();
+    if starts.first() != Some(&0) || starts.len() < 2 {
+        return None;
+    }
+    starts.push(b.len());
+    let lat: f64 = s[starts[0]..starts[1]].parse().ok()?;
+    let lon: f64 = s[starts[1]..starts[2]].parse().ok()?;
+    let ok = lat.abs() <= 90.0 && lon.abs() <= 180.0 && !(lat.abs() < 0.001 && lon.abs() < 0.001);
+    ok.then_some((lat, lon))
 }
 
 /// QuickTime timestamps are UTC seconds since 1904; zero/garbage means unset.
@@ -258,6 +338,38 @@ fn qlmanage() -> Option<&'static Path> {
 
 // ---------- filling in the index ----------
 
+/// Read the recording location of videos indexed before locations were
+/// read. Only fills videos that have none; runs once (`once_tasks`).
+/// Returns how many got a location.
+pub fn recover_locations(db: &Db, root: &Path, progress: &dyn Progress) -> Result<u64> {
+    const TASK: &str = "video-locations-1";
+    if db.conn.query_row("SELECT 1 FROM once_tasks WHERE name=?1", [TASK], |_| Ok(())).optional()?.is_some() {
+        return Ok(0);
+    }
+    let todo: Vec<(i64, String)> = db
+        .conn
+        .prepare("SELECT id, rel_path FROM photos WHERE kind='video' AND state='indexed' AND missing=0 AND quarantine_run IS NULL AND lat IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    progress.phase("Reading video locations", Some(todo.len() as u64));
+    let found: Vec<(i64, f64, f64)> = todo
+        .par_iter()
+        .filter_map(|(id, rel)| {
+            let m = read_meta(&root.join(rel)).ok();
+            progress.inc(1);
+            let m = m?;
+            Some((*id, m.lat?, m.lon?))
+        })
+        .collect();
+    let tx = db.conn.unchecked_transaction()?;
+    for (id, lat, lon) in &found {
+        tx.execute("UPDATE photos SET lat=?2, lon=?3 WHERE id=?1 AND lat IS NULL", params![id, lat, lon])?;
+    }
+    tx.execute("INSERT OR REPLACE INTO once_tasks(name, done_at) VALUES (?1, ?2)", params![TASK, crate::db::now()])?;
+    tx.commit()?;
+    Ok(found.len() as u64)
+}
+
 #[derive(Debug, Default)]
 pub struct VideoReport {
     pub done: u64,
@@ -326,7 +438,8 @@ pub fn backfill(
             let better_date = meta.created.filter(|_| src.as_deref() == Some("mtime"));
             tx.execute(
                 "UPDATE photos SET has_thumb=?2, width=COALESCE(?3, width), height=COALESCE(?4, height), duration=?5,
-                        taken_at=COALESCE(?6, taken_at), taken_at_source=CASE WHEN ?6 IS NULL THEN taken_at_source ELSE 'exif' END
+                        taken_at=COALESCE(?6, taken_at), taken_at_source=CASE WHEN ?6 IS NULL THEN taken_at_source ELSE 'exif' END,
+                        lat=CASE WHEN lat IS NULL THEN ?7 ELSE lat END, lon=CASE WHEN lat IS NULL THEN ?8 ELSE lon END
                  WHERE id=?1",
                 params![
                     id,
@@ -335,6 +448,8 @@ pub fn backfill(
                     meta.height,
                     meta.duration,
                     better_date.map(|d| d.format(crate::db::DATE_FMT).to_string()),
+                    meta.lat,
+                    meta.lon,
                 ],
             )?;
         }
@@ -402,5 +517,49 @@ mod tests {
     fn unset_quicktime_dates_are_ignored() {
         assert_eq!(qt_time(0), None);
         assert!(qt_time((QT_EPOCH_OFFSET + 1_600_000_000) as u64).is_some());
+    }
+
+    #[test]
+    fn parses_iso6709() {
+        assert_eq!(parse_iso6709("-17.7975-063.1447/"), Some((-17.7975, -63.1447)));
+        assert_eq!(parse_iso6709("+48.8584+002.2945+035.000/"), Some((48.8584, 2.2945)));
+        assert_eq!(parse_iso6709("+00.0000+000.0000/"), None, "no fix");
+        assert_eq!(parse_iso6709("garbage"), None);
+        assert_eq!(parse_iso6709("+95.0+010.0/"), None);
+    }
+
+    #[test]
+    fn reads_both_location_forms() {
+        // Android / older cameras: moov/udta/©xyz.
+        let text = b"-17.7975-063.1447/";
+        let mut xyz = (text.len() as u16).to_be_bytes().to_vec();
+        xyz.extend_from_slice(&[0x15, 0xc7]);
+        xyz.extend_from_slice(text);
+        let moov = bx(b"udta", &bx(b"\xa9xyz", &xyz));
+        let m = parse_moov(&moov);
+        assert_eq!((m.lat, m.lon), (Some(-17.7975), Some(-63.1447)));
+
+        // iPhone: moov/meta with keys + ilst.
+        let name = b"com.apple.quicktime.location.ISO6709";
+        let mut keys = vec![0u8; 4];
+        keys.extend_from_slice(&2u32.to_be_bytes());
+        for k in [&b"com.apple.quicktime.make"[..], &name[..]] {
+            keys.extend_from_slice(&((k.len() + 8) as u32).to_be_bytes());
+            keys.extend_from_slice(b"mdta");
+            keys.extend_from_slice(k);
+        }
+        let mut data = vec![0, 0, 0, 1, 0, 0, 0, 0];
+        data.extend_from_slice(b"+46.9480+007.4474+540.000/");
+        let item = |i: u32, d: &[u8]| {
+            let body = bx(b"data", d);
+            let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(&i.to_be_bytes());
+            v.extend_from_slice(&body);
+            v
+        };
+        let ilst = bx(b"ilst", &[item(1, b"\0\0\0\x01\0\0\0\0Apple"), item(2, &data)].concat());
+        let meta = bx(b"meta", &[bx(b"hdlr", &[0u8; 24]), bx(b"keys", &keys), ilst].concat());
+        let m = parse_moov(&meta);
+        assert_eq!((m.lat, m.lon), (Some(46.948), Some(7.4474)));
     }
 }

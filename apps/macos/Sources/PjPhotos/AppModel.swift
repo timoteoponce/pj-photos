@@ -91,6 +91,7 @@ final class AppModel {
     var albums: [Album] = []
     var memories: [Memory] = []
     var places: [PlaceGroup] = []
+    var placeSuggestions: [PlaceSuggestion] = []
     var people: [Person] = []
     var peopleStatus: PeopleStatus?
     var faceQuestions: [FaceQuestion] = []
@@ -153,6 +154,8 @@ final class AppModel {
         // Development aid: `-debugNotice "text"` shows a notice at launch.
         if let text = UserDefaults.standard.string(forKey: "debugNotice") { post(text) }
         Task { await watchCards() }
+        // Older videos' locations (once) and estimated places, before Places loads.
+        if let lib = library { _ = try? await background { try lib.updatePlaces() } }
         await refreshAll()
     }
 
@@ -242,7 +245,8 @@ final class AppModel {
             async let a = background { try lib.albums() }
             async let m = background { try lib.memories() }
             async let p = background { try lib.places() }
-            (albums, memories, places) = try await (a, m, p)
+            async let s = background { try lib.placeSuggestions() }
+            (albums, memories, places, placeSuggestions) = try await (a, m, p, s)
         } catch { report(error) }
     }
 
@@ -259,6 +263,27 @@ final class AppModel {
                 if let text = try await background({ try work(lib) }) { notice = text }
             } catch { report(error) }
             await loadAlbums()
+        }
+    }
+
+    /// Where a folder's photos were taken (nil: don't suggest one again).
+    func setFolderPlace(_ folder: String, _ place: PlaceChoice?) {
+        guard let lib = library else { return }
+        placeSuggestions.removeAll { $0.folder == folder }
+        Task {
+            do {
+                _ = try await background { try lib.setFolderPlace(folder: folder, place: place) }
+                if let place { notice = "“\(folder)” is now placed in \(place.name)" }
+            } catch { report(error) }
+            await loadCollections()
+        }
+    }
+
+    func clearFolderPlace(_ folder: String) {
+        guard let lib = library else { return }
+        Task {
+            do { try await background { try lib.clearFolderPlace(folder: folder) } } catch { report(error) }
+            await loadCollections()
         }
     }
 

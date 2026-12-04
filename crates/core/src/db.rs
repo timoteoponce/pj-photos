@@ -147,6 +147,20 @@ const MIGRATIONS: &[&str] = &[
         face_id INTEGER NOT NULL, person_id INTEGER NOT NULL, PRIMARY KEY (face_id, person_id)
     );
     "#,
+    // v7: estimated places (kept apart from the photos' own GPS in lat/lon)
+    r#"
+    ALTER TABLE photos ADD COLUMN place_lat REAL;
+    ALTER TABLE photos ADD COLUMN place_lon REAL;
+    ALTER TABLE photos ADD COLUMN place_source TEXT;     -- nearby|folder; recomputed, never user data
+    CREATE TABLE folder_places (                         -- the user's answer per folder
+        folder     TEXT PRIMARY KEY,                     -- library-relative, no trailing '/'
+        accepted   INTEGER NOT NULL,                     -- 1 = photos were taken here, 0 = don't suggest
+        name       TEXT, region TEXT, country TEXT,
+        lat        REAL, lon REAL,
+        decided_at TEXT NOT NULL
+    );
+    CREATE TABLE once_tasks (name TEXT PRIMARY KEY, done_at TEXT NOT NULL);
+    "#,
 ];
 
 pub struct Db {

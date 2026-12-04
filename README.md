@@ -48,6 +48,10 @@ and `PJ_PHOTOS_DATA_DIR=<dir>` points the app or CLI at a separate index.
 - **Places:** photos with GPS on a map and as cards, grouped by nearest town. Place names come from
   a bundled GeoNames extract (towns of 1,000+ people, CC BY 4.0), so no coordinates are sent
   anywhere; the map tiles themselves are Apple Maps. Rebuild the data with `scripts/make-places.py`.
+  Photos without GPS can get an *estimated* place, kept apart from their own GPS (never changed,
+  nothing is written to files): one with GPS was taken within 3 hours and all such agree within
+  25 km, or you set a place for their folder ("Were the photos in “2022-sucre” taken in Sucre?",
+  or Set Place… with an offline town search). Video locations (`©xyz`, Apple's ISO 6709 key) are read too.
 - **Albums:** right-click photos (or the toolbar) → Add to Album / New Album…. A photo can be in many
   albums; nothing is copied. Membership follows the photo's content, so it survives moves, restores
   and rescans, and merging duplicates moves it to the kept copy. Albums are also written to
@@ -96,7 +100,7 @@ pj-photos purge [--yes]                  # send all _duplicates/_cleanup runs to
 pj-photos card                           # what's new on a connected camera card (read-only)
 pj-photos people [--limit 300]           # find faces and group them (needs scripts/fetch-models.sh)
 pj-photos memories                       # today's look-back collections (read-only)
-pj-photos places                         # photos with GPS by nearest town (read-only, offline)
+pj-photos places [--suggest]             # places by nearest town; refreshes estimates (index only)
 pj-photos snapshot | restore             # index copy on the library drive (.pj-photos/)
 ```
 
