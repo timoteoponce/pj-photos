@@ -1,16 +1,14 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 /// Photos the quality rules suggest removing: blurry shots, QR codes,
 /// screenshots, ads/flyers/memes, accidental frames, tiny images.
-/// Click to select, double-click (or ␣ via Quick Look) to inspect.
+/// Click to select, double-click to look closer.
 struct CleanupView: View {
     @Environment(AppModel.self) private var model
     @State private var filter: CleanupKind?
     @State private var selection: Set<Int64> = []
-    @State private var quickLook: URL?
     @State private var confirmMove = false
 
     private var visible: [CleanupItem] {
@@ -44,18 +42,17 @@ struct CleanupView: View {
                 .keyboardShortcut("a", modifiers: .command)
                 .help(filter == nil ? "Select every suggestion (⌘A)" : "Select everything in this category (⌘A)")
                 .disabled(visible.isEmpty)
-                Button { confirmMove = true } label: { Label("Move to Cleanup…", systemImage: "tray.and.arrow.down") }
-                    .help("Move the selected photos to the _cleanup folder (⌘⌫). Undo from History.")
+                Button { confirmMove = true } label: { Label("Set Aside…", systemImage: "tray.and.arrow.down") }
+                    .help("Set the selected photos aside (⌘⌫). You can put them back from History.")
                     .disabled(selectedVisible.isEmpty || model.operation != nil)
             }
         }
-        .quickLookPreview($quickLook, in: visible.map { URL(fileURLWithPath: $0.absPath) })
         .onChange(of: filter) { selection = [] }
         .onChange(of: model.cleanupItems.map(\.id)) { _, ids in selection.formIntersection(ids) }
-        .confirmationDialog("Move \(selectedVisible.count) photos to cleanup?", isPresented: $confirmMove) {
-            Button("Move to _cleanup") { move() }
+        .confirmationDialog("Set \(selectedVisible.count) photo\(selectedVisible.count == 1 ? "" : "s") aside?", isPresented: $confirmMove) {
+            Button("Set Aside") { move() }
         } message: {
-            Text("\(Format.bytes(selectedBytes)) will move to the _cleanup folder in your library. Nothing is deleted, and the whole run can be undone from History.")
+            Text("\(Format.bytes(selectedBytes)) of photos will be set aside, out of your library. Nothing is deleted, and you can put them all back from History.")
         }
     }
 
@@ -72,7 +69,7 @@ struct CleanupView: View {
                     }
                 }
             }
-            Text(filter?.explanation ?? "Suggestions only: review them, keep what matters, move the rest. Moved photos go to _cleanup in your library and can be put back.")
+            Text(filter?.explanation ?? "Suggestions only: review them, keep what matters, set the rest aside. Photos you set aside are kept safe and can be put back.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -100,10 +97,10 @@ struct CleanupView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 12)], spacing: 12) {
                 ForEach(visible, id: \.id) { item in
                     CleanupCard(item: item, selected: selection.contains(item.id), showCategory: filter == nil)
-                        .onTapGesture(count: 2) { quickLook = URL(fileURLWithPath: item.absPath) }
+                        .onTapGesture(count: 2) { model.openViewer(visible.map(ViewerItem.init), at: item.id) }
                         .onTapGesture { toggle(item.id) }
                         .contextMenu {
-                            Button("Quick Look") { quickLook = URL(fileURLWithPath: item.absPath) }
+                            Button("Open") { model.openViewer(visible.map(ViewerItem.init), at: item.id) }
                             Button("Show in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.absPath)])
                             }
@@ -140,7 +137,7 @@ struct CleanupView: View {
             Button("Keep") { model.keepPhotos(selectedVisible.map(\.id)); selection.removeAll() }
                 .help("These aren't junk: never suggest them again.")
                 .disabled(selectedVisible.isEmpty)
-            Button { confirmMove = true } label: { Text("Move to Cleanup…").frame(minWidth: 120) }
+            Button { confirmMove = true } label: { Text("Set Aside…").frame(minWidth: 120) }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(selectedVisible.isEmpty || model.operation != nil)

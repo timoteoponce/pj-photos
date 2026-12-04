@@ -1,6 +1,5 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 enum KindFilter: String, CaseIterable, Identifiable {
@@ -75,7 +74,7 @@ struct DuplicatesView: View {
             ToolbarItemGroup {
                 Button { Task { await model.loadGroups() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                 Button { if let g = selected { merge(g) } } label: { Label("Merge", systemImage: "arrow.triangle.merge") }
-                    .help("Merge this group: keep the chosen copy, move the rest to _duplicates (⌘↩).")
+                    .help("Merge this group: keep the chosen copy and set the extra copies aside (⌘↩).")
                     .disabled(selected.map { choiceBinding(for: $0).wrappedValue.remove.isEmpty } ?? true || model.operation != nil)
                 Button { confirmSafeMerge = true } label: { Label("Merge All Safe…", systemImage: "wand.and.stars") }
                     .disabled(safeGroups.isEmpty || model.operation != nil)
@@ -83,9 +82,9 @@ struct DuplicatesView: View {
             }
         }
         .confirmationDialog("Merge all safe duplicates?", isPresented: $confirmSafeMerge) {
-            Button("Move \(safeExtraFiles) files to _duplicates") { mergeAllSafe() }
+            Button("Set Aside \(safeExtraFiles) Extra Copies") { mergeAllSafe() }
         } message: {
-            Text("\(safeGroups.count) groups (exact copies, RAW+JPEG pairs and re-shares) will use the suggested copy to keep. \(Format.bytes(safeExtraBytes)) of extra copies move to the _duplicates folder in your library. Nothing is deleted, and the whole merge can be undone from Merge History.")
+            Text("\(safeGroups.count) groups (exact copies, RAW+JPEG pairs and re-shares) will use the suggested copy to keep. \(Format.bytes(safeExtraBytes)) of extra copies are set aside. Nothing is deleted, and you can undo the whole merge from History.")
         }
     }
 
@@ -177,7 +176,6 @@ struct GroupDetail: View {
     let onMerge: () -> Void
     let onIgnore: () -> Void
     @Environment(AppModel.self) private var model
-    @State private var quickLook: URL?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -192,7 +190,7 @@ struct GroupDetail: View {
                             isSuggested: group.suggestedKeeper == m.id,
                             keep: { setKeeper(m.id) },
                             toggleRemove: { toggle(m.id) },
-                            preview: { quickLook = URL(fileURLWithPath: m.absPath) }
+                            preview: { model.openViewer(group.members.map(ViewerItem.init), at: m.id) }
                         )
                     }
                 }
@@ -200,7 +198,6 @@ struct GroupDetail: View {
             }
             footer
         }
-        .quickLookPreview($quickLook)
     }
 
     private var header: some View {
@@ -226,7 +223,7 @@ struct GroupDetail: View {
             Button("Not Duplicates", action: onIgnore)
                 .help("Hide this group; it won't be suggested again.")
             Spacer()
-            Text(choice.remove.isEmpty ? "Nothing selected to move" : "\(choice.remove.count) to _duplicates · keeping 1")
+            Text(choice.remove.isEmpty ? "Nothing selected to move" : "\(choice.remove.count) extra cop\(choice.remove.count == 1 ? "y" : "ies") set aside · keeping 1")
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -292,11 +289,11 @@ struct MemberCard: View {
                     Label("Keep", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 } else {
                     Button("Keep This", action: keep)
-                    Toggle("Move", isOn: Binding(get: { isRemoved }, set: { _ in toggleRemove() }))
+                    Toggle("Set aside", isOn: Binding(get: { isRemoved }, set: { _ in toggleRemove() }))
                         .toggleStyle(.checkbox)
                 }
                 Spacer()
-                Button(action: preview) { Image(systemName: "eye") }.help("Quick Look (double-click the photo)")
+                Button(action: preview) { Image(systemName: "eye") }.help("Look closer (double-click the photo)")
                 Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: member.absPath)]) } label: {
                     Image(systemName: "folder")
                 }

@@ -1,6 +1,5 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 /// Photos deleted from the viewer. They sit in `_deleted/` in the library
@@ -9,7 +8,6 @@ struct RecentlyDeletedView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("photos.cellSize") private var cellSize: Double = 150
     @State private var selection = GridSelection()
-    @State private var quickLook: URL?
     @State private var confirmEmpty = false
 
     private var items: [MediaItem] { model.deletedItems }
@@ -34,7 +32,6 @@ struct RecentlyDeletedView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Recently Deleted")
         .navigationSubtitle(items.isEmpty ? "" : "\(Format.number(Int64(items.count))) items · \(Format.bytes(totalBytes))")
-        .quickLookPreview($quickLook, in: items.map { URL(fileURLWithPath: $0.absPath) })
         .onChange(of: order) { _, ids in selection.keep(only: ids) }
         .confirmationDialog("Empty Recently Deleted?", isPresented: $confirmEmpty) {
             Button("Move \(items.count) Items to Trash", role: .destructive) { model.emptyDeleted() }
@@ -54,7 +51,7 @@ struct RecentlyDeletedView: View {
         .focusEffectDisabled()
         .onKeyPress(.space) {
             guard let id = selectedIds.first, let item = items.first(where: { $0.id == id }) else { return .ignored }
-            quickLook = URL(fileURLWithPath: item.absPath)
+            model.openViewer(items, at: item.id)
             return .handled
         }
         .onKeyPress(.escape) {
@@ -66,11 +63,11 @@ struct RecentlyDeletedView: View {
     private func cell(_ item: MediaItem) -> some View {
         let pixels: Int = cellSize > 170 ? 512 : 320
         return PhotoCell(item: item, selected: selection.ids.contains(item.id), maxPixels: pixels)
-            .onTapGesture(count: 2) { quickLook = URL(fileURLWithPath: item.absPath) }
+            .onTapGesture(count: 2) { model.openViewer(items, at: item.id) }
             .onTapGesture { selection.click(item.id, order: order) }
             .contextMenu {
                 let targets = selection.ids.contains(item.id) ? selectedIds : [item.id]
-                Button("Quick Look") { quickLook = URL(fileURLWithPath: item.absPath) }
+                Button("Open") { model.openViewer(items, at: item.id) }
                 Button(targets.count > 1 ? "Restore \(targets.count) Items" : "Restore") { restore(targets) }
                     .disabled(model.operation != nil)
             }
@@ -108,10 +105,7 @@ struct RecentlyDeletedView: View {
     }
 
     private func deletedHelp(_ item: MediaItem) -> String {
-        // _deleted/<run>/<original path> → show where it will go back to.
-        let parts = item.relPath.split(separator: "/", maxSplits: 2)
-        let original = parts.count == 3 ? String(parts[2]) : item.relPath
-        var lines = ["Restores to \(original)"]
+        var lines = ["Restore puts it back where it was"]
         if let d = Format.moment(item.deletedAt) { lines.append("Deleted \(d)") }
         return lines.joined(separator: "\n")
     }

@@ -1,6 +1,5 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 /// Import from a camera card. RAW+JPEG pairs import the JPEG only; photos
@@ -15,7 +14,6 @@ struct ImportView: View {
     @State private var selection = GridSelection()
     @State private var showImported = false
     @State private var confirmClear = false
-    @State private var quickLook: URL?
 
     private var card: CardInfo? {
         model.cards.first { $0.path == chosenPath } ?? model.cards.first
@@ -49,7 +47,6 @@ struct ImportView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle("Import")
         .navigationSubtitle(card.map { "“\($0.name)”" } ?? "")
-        .quickLookPreview($quickLook, in: shown.map { URL(fileURLWithPath: $0.absPath) })
         .task(id: card?.path) {
             // Read a newly shown card straight away (if nothing else is running).
             if let card, contents == nil, model.operation == nil { model.readCard(card) }
@@ -165,7 +162,7 @@ struct ImportView: View {
         .focusEffectDisabled()
         .onKeyPress(.space) {
             guard let id = selection.ids.first, let e = shown.first(where: { Int64($0.id) == id }) else { return .ignored }
-            quickLook = URL(fileURLWithPath: e.absPath)
+            model.openViewer(shown.map(ViewerItem.init), at: Int64(e.id))
             return .handled
         }
         .onKeyPress(.escape) {
@@ -224,7 +221,7 @@ struct ImportView: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { quickLook = URL(fileURLWithPath: e.absPath) }
+            .onTapGesture(count: 2) { model.openViewer(shown.map(ViewerItem.init), at: Int64(e.id)) }
             .onTapGesture { if e.status == .new { selection.click(Int64(e.id), order: order) } }
             .help(tooltip(e))
     }

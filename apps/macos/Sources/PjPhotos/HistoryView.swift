@@ -14,7 +14,7 @@ struct HistoryView: View {
         Group {
             if model.runs.isEmpty {
                 ContentUnavailableView("Nothing moved yet", systemImage: "clock",
-                                       description: Text("Merged duplicates (moved to _duplicates), cleaned-up photos (_cleanup) and deleted photos (_deleted) are listed here, so each run can be undone."))
+                                       description: Text("Each time you merge duplicates, set photos aside in Cleanup or delete photos, it shows up here so you can undo it."))
             } else {
                 List(model.runs) { run in
                     RunRow(run: run, busy: model.operation != nil) { pendingUndo = run }
@@ -25,14 +25,14 @@ struct HistoryView: View {
         .toolbar {
             ToolbarItem {
                 Button(role: .destructive) { confirmPurge = true } label: {
-                    Label("Delete Everything…", systemImage: "trash")
+                    Label("Empty Set-Aside Photos…", systemImage: "trash")
                 }
-                .help("Move every _duplicates and _cleanup folder to the Trash and clear this history.")
+                .help("Move every extra copy and set-aside photo to the Trash and clear this history.")
                 .disabled(model.runs.isEmpty || model.operation != nil)
             }
         }
         .confirmationDialog(
-            liveFiles > 0 ? "Delete \(liveFiles) moved files and clear the history?" : "Clear the history?",
+            liveFiles > 0 ? "Move \(liveFiles) set-aside files to the Trash?" : "Clear the history?",
             isPresented: $confirmPurge
         ) {
             Button(liveFiles > 0 ? "Move \(Format.bytes(liveBytes)) to Trash" : "Clear History", role: .destructive) {
@@ -40,18 +40,18 @@ struct HistoryView: View {
             }
         } message: {
             Text(liveFiles > 0
-                 ? "The _duplicates and _cleanup folders go to the Trash and these runs can no longer be undone here. Until you empty the Trash you can still get files back from it. pCloud keeps its own trash too."
+                 ? "Extra copies and photos you set aside go to the Trash, and these can no longer be undone here. Until you empty the Trash you can still get them back from it. pCloud keeps its own trash too."
                  : "Every run here was already undone; only the list is cleared.")
         }
         .task { await model.loadRuns() }
         .confirmationDialog(
-            "Undo \(pendingUndo.map { $0.purpose.noun } ?? "") \(pendingUndo?.id ?? "")?",
+            "Undo this \(pendingUndo.map { $0.purpose.noun } ?? "")?",
             isPresented: Binding(get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } }),
             presenting: pendingUndo
         ) { run in
             Button("Put \(run.moved) files back") { model.undo(run) }
         } message: { run in
-            Text("Every file from this run moves back from \(run.folder) to where it was.")
+            Text("The \(run.moved) file\(run.moved == 1 ? "" : "s") from \(Format.moment(run.createdAt) ?? "then") go back where they were.")
         }
     }
 }
@@ -61,8 +61,8 @@ extension MergeRun: Identifiable {}
 extension RunPurpose {
     var title: String {
         switch self {
-        case .duplicates: "Duplicate merge"
-        case .cleanup: "Cleanup"
+        case .duplicates: "Merged duplicates"
+        case .cleanup: "Set aside in Cleanup"
         case .deleted: "Deleted"
         }
     }
@@ -95,7 +95,7 @@ struct RunRow: View {
                 .font(.title2)
                 .foregroundStyle(run.undoneAt == nil ? Color.accentColor : Color.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(run.purpose.title) · \(run.id)").font(.headline).monospacedDigit()
+                Text("\(run.purpose.title) · \(Format.moment(run.createdAt) ?? run.id)").font(.headline).monospacedDigit()
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -106,8 +106,8 @@ struct RunRow: View {
     }
 
     private var subtitle: String {
-        let base = "\(run.moved) files · \(Format.bytes(run.bytes))"
-        if let u = run.undoneAt { return base + " · undone \(u)" }
-        return base + " · in \(run.folder)"
+        let base = "\(run.moved) file\(run.moved == 1 ? "" : "s") · \(Format.bytes(run.bytes))"
+        if let u = run.undoneAt { return base + " · undone \(Format.moment(u) ?? u)" }
+        return base + " · can be undone"
     }
 }

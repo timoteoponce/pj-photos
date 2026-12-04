@@ -49,6 +49,11 @@ struct OperationProgress: Equatable {
     }
 }
 
+struct Notice: Identifiable, Equatable {
+    let id = UUID()
+    let text: String
+}
+
 enum ProgressEvent: Sendable {
     case phase(String, UInt64?)
     case progress(UInt64)
@@ -106,8 +111,36 @@ final class AppModel {
     var loadingGroups = false
     /// Shown as an alert.
     var errorMessage: String?
-    /// Shown as a transient banner.
-    var notice: String?
+    /// Transient messages, newest last. They float over the bottom of the
+    /// window and close themselves; see `post(_:)`.
+    private(set) var notices: [Notice] = []
+    /// While the pointer is over the notices they stay open.
+    var noticesHeld = false
+    /// Setting a text posts it as a notice; nil clears them all.
+    var notice: String? {
+        get { notices.last?.text }
+        set { if let newValue { post(newValue) } else { notices.removeAll() } }
+    }
+    /// The photo open in the viewer, over the current section.
+    var viewer: ViewerState?
+
+    func post(_ text: String) {
+        let n = Notice(text: text)
+        notices.append(n)
+        if notices.count > 20 { notices.removeFirst(notices.count - 20) }
+        Task { await expire(n.id, after: 5) }
+    }
+
+    func dismissNotice(_ id: UUID) { notices.removeAll { $0.id == id } }
+
+    private func expire(_ id: UUID, after seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+        if noticesHeld {
+            await expire(id, after: 2)
+        } else {
+            dismissNotice(id)
+        }
+    }
 
     func start() async {
         guard library == nil else { return }
@@ -117,8 +150,8 @@ final class AppModel {
             report(error)
             return
         }
-        // Development aid: `-debugNotice "text"` shows the notice bar at launch.
-        notice = UserDefaults.standard.string(forKey: "debugNotice")
+        // Development aid: `-debugNotice "text"` shows a notice at launch.
+        if let text = UserDefaults.standard.string(forKey: "debugNotice") { post(text) }
         Task { await watchCards() }
         await refreshAll()
     }
@@ -421,7 +454,7 @@ final class AppModel {
         runOperation(title) {
             try lib.merge(decisions: decisions, listener: relay)
         } done: { model, r in
-            var text = "Moved \(r.moved) file\(r.moved == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to _duplicates/\(r.runId)"
+            var text = "Set aside \(r.moved) extra cop\(r.moved == 1 ? "y" : "ies") (\(Format.bytes(r.bytes))). You can undo this from History."
             if !r.skipped.isEmpty { text += " · \(r.skipped.count) skipped" }
             model.notice = text
             if let first = r.skipped.first {
@@ -435,10 +468,10 @@ final class AppModel {
         guard let lib = library else { return }
         let relay = makeRelay()
         let id = run.id
-        runOperation("Undoing \(id)") {
+        runOperation("Putting files back") {
             try lib.undoMerge(runId: id, listener: relay)
         } done: { model, r in
-            model.notice = "Restored \(r.restored) file\(r.restored == 1 ? "" : "s")"
+            model.notice = "Put back \(r.restored) file\(r.restored == 1 ? "" : "s") where \(r.restored == 1 ? "it was" : "they were")"
             if let first = r.skipped.first {
                 model.errorMessage = "Could not restore \(first.path): \(first.reason)"
             }
@@ -452,7 +485,7 @@ final class AppModel {
             try lib.purgeHistory(listener: relay)
         } done: { model, r in
             model.notice = r.files > 0
-                ? "Moved \(r.files) file\(r.files == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to the Trash · history cleared"
+                ? "Moved \(r.files) set-aside file\(r.files == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to the Trash · history cleared"
                 : "History cleared"
             if let first = r.failed.first {
                 model.errorMessage = "Some runs were kept:\n\(first.path): \(first.reason)"
@@ -516,10 +549,10 @@ final class AppModel {
     func moveToCleanup(_ ids: [Int64]) {
         guard let lib = library, !ids.isEmpty else { return }
         let relay = makeRelay()
-        runOperation("Moving \(ids.count) photo\(ids.count == 1 ? "" : "s") to cleanup") {
+        runOperation("Setting aside \(ids.count) photo\(ids.count == 1 ? "" : "s")") {
             try lib.moveToCleanup(ids: ids, listener: relay)
         } done: { model, r in
-            var text = "Moved \(r.moved) photo\(r.moved == 1 ? "" : "s") (\(Format.bytes(r.bytes))) to _cleanup/\(r.runId)"
+            var text = "Set aside \(r.moved) photo\(r.moved == 1 ? "" : "s") (\(Format.bytes(r.bytes))). You can put them back from History."
             if !r.skipped.isEmpty { text += " · \(r.skipped.count) skipped" }
             model.notice = text
             if let first = r.skipped.first {

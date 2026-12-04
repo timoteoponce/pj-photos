@@ -1,12 +1,11 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 /// The photo viewer: every photo and video in the library as a grid, by
 /// month (newest first) or by folder. Click to select (⌘-click adds,
-/// shift-click a range), double-click or space for Quick Look (full size,
-/// plays videos, ←/→ to move through), ⌘⌫ to delete (to Recently Deleted).
+/// shift-click a range), double-click or space opens the viewer (zoom,
+/// full screen, ←/→ to move through), ⌘⌫ to delete (to Recently Deleted).
 struct PhotosView: View {
     enum Grouping: String, CaseIterable, Identifiable {
         case months = "Months", folders = "Folders"

@@ -1,10 +1,9 @@
 import AppKit
 import PjPhotosCore
-import QuickLook
 import SwiftUI
 
 /// The photo grid every section uses: pinned section headers with "Select",
-/// Finder-style selection, Quick Look (double-click / space), ⌘A, Esc, and a
+/// Finder-style selection, the viewer (double-click / space), ⌘A, Esc, and a
 /// context menu with Add to Album and Delete. `extraMenu` adds actions for
 /// the clicked items (e.g. "Remove from Album").
 struct MediaGrid<Extra: View>: View {
@@ -14,8 +13,7 @@ struct MediaGrid<Extra: View>: View {
     @Binding var selection: GridSelection
     @ViewBuilder var extraMenu: ([Int64]) -> Extra
     @State private var order: [Int64] = []
-    @State private var urls: [URL] = []
-    @State private var quickLook: URL?
+    @State private var flat: [MediaItem] = []
 
     private var signature: String {
         "\(sections.count)|\(sections.reduce(0) { $0 + $1.items.count })|\(sections.first?.items.first?.id ?? 0)|\(sections.last?.id ?? "")"
@@ -45,9 +43,8 @@ struct MediaGrid<Extra: View>: View {
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(.space) {
-            guard let id = order.first(where: selection.ids.contains),
-                  let i = order.firstIndex(of: id) else { return .ignored }
-            quickLook = urls[i]
+            guard let id = order.first(where: selection.ids.contains) else { return .ignored }
+            model.openViewer(flat, at: id)
             return .handled
         }
         .onKeyPress(.escape) {
@@ -59,10 +56,9 @@ struct MediaGrid<Extra: View>: View {
             selection.select(order, adding: false)
             return .handled
         }
-        .quickLookPreview($quickLook, in: urls)
         .task(id: signature) {
             order = sections.flatMap { $0.items.map(\.id) }
-            urls = sections.flatMap { $0.items.map { URL(fileURLWithPath: $0.absPath) } }
+            flat = sections.flatMap(\.items)
         }
         .onChange(of: order) { _, ids in selection.keep(only: ids) }
     }
@@ -78,8 +74,8 @@ struct MediaGrid<Extra: View>: View {
     @ViewBuilder private func menu(for item: MediaItem) -> some View {
         // Right-clicking inside the selection acts on all of it; elsewhere, on that item.
         let targets = selection.ids.contains(item.id) ? order.filter(selection.ids.contains) : [item.id]
-        Button("Quick Look") { open(item) }
-        Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: item.absPath)) }
+        Button("Open") { open(item) }
+        Button(item.isVideo ? "Open in QuickTime Player" : "Open in Preview") { NSWorkspace.shared.open(URL(fileURLWithPath: item.absPath)) }
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.absPath)]) }
         Divider()
         AddToAlbumMenu(ids: targets)
@@ -94,7 +90,7 @@ struct MediaGrid<Extra: View>: View {
 
     private func open(_ item: MediaItem) {
         if !selection.ids.contains(item.id) { selection.select([item.id], adding: false) }
-        quickLook = URL(fileURLWithPath: item.absPath)
+        model.openViewer(flat, at: item.id)
     }
 }
 
