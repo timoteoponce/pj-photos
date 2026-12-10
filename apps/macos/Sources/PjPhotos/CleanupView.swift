@@ -97,10 +97,11 @@ struct CleanupView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 170, maximum: 240), spacing: 12)], spacing: 12) {
                 ForEach(visible, id: \.id) { item in
                     CleanupCard(item: item, selected: selection.contains(item.id), showCategory: filter == nil)
-                        .onTapGesture(count: 2) { model.openViewer(visible.map(ViewerItem.init), at: item.id) }
+                        .onTapGesture(count: 2) { model.openViewer(visible.map(ViewerItem.init), at: item.id, canDelete: true) }
                         .onTapGesture { toggle(item.id) }
+                        .fileDrag { [DragFile(path: item.absPath, preview: item.thumbPath)] }
                         .contextMenu {
-                            Button("Open") { model.openViewer(visible.map(ViewerItem.init), at: item.id) }
+                            Button("Open") { model.openViewer(visible.map(ViewerItem.init), at: item.id, canDelete: true) }
                             Button("Show in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.absPath)])
                             }

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The photo grid every section uses: pinned section headers with "Select",
 /// Finder-style selection, the viewer (double-click / space), ⌘A, Esc, and a
-/// context menu with Add to Album and Delete. `extraMenu` adds actions for
+/// context menu with Add to Album and Delete. Photos drag out to other apps. `extraMenu` adds actions for
 /// the clicked items (e.g. "Remove from Album").
 struct MediaGrid<Extra: View>: View {
     @Environment(AppModel.self) private var model
@@ -68,7 +68,14 @@ struct MediaGrid<Extra: View>: View {
         return PhotoCell(item: item, selected: selection.ids.contains(item.id), maxPixels: pixels)
             .onTapGesture(count: 2) { open(item) }
             .onTapGesture { selection.click(item.id, order: order) }
+            .fileDrag { dragFiles(from: item) }
             .contextMenu { menu(for: item) }
+    }
+
+    /// Dragging a selected photo takes the whole selection; any other photo goes alone.
+    private func dragFiles(from item: MediaItem) -> [DragFile] {
+        if !selection.ids.contains(item.id) { selection.select([item.id], adding: false) }
+        return flat.filter { selection.ids.contains($0.id) }.map { DragFile(path: $0.absPath, preview: $0.thumbPath) }
     }
 
     @ViewBuilder private func menu(for item: MediaItem) -> some View {

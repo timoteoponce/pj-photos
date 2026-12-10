@@ -269,6 +269,7 @@ struct MemberCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(alignment: .topLeading) { badge.padding(8) }
                 .onTapGesture(count: 2, perform: preview)
+                .fileDrag { [DragFile(path: member.absPath, preview: member.thumbPath)] }
                 .opacity(isRemoved ? 0.55 : 1)
 
             VStack(alignment: .leading, spacing: 3) {

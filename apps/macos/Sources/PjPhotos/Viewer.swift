@@ -29,6 +29,8 @@ struct ViewerItem: Identifiable, Equatable {
 struct ViewerState: Equatable {
     var items: [ViewerItem]
     var index: Int
+    /// The items are library photos that can go to Recently Deleted.
+    var canDelete = false
     /// The window went full screen for the viewer (undo it on close).
     var fullScreen = false
 
@@ -37,13 +39,27 @@ struct ViewerState: Equatable {
 
 extension AppModel {
     /// Open the in-window viewer on `id` within `items` (in display order).
-    func openViewer(_ items: [ViewerItem], at id: Int64) {
+    func openViewer(_ items: [ViewerItem], at id: Int64, canDelete: Bool = false) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
-        viewer = ViewerState(items: items, index: i)
+        viewer = ViewerState(items: items, index: i, canDelete: canDelete)
     }
 
-    func openViewer(_ items: [MediaItem], at id: Int64) {
-        openViewer(items.map(ViewerItem.init), at: id)
+    func openViewer(_ items: [MediaItem], at id: Int64, canDelete: Bool = true) {
+        openViewer(items.map(ViewerItem.init), at: id, canDelete: canDelete)
+    }
+
+    /// Move the photo on screen to Recently Deleted and show the next one
+    /// (or the previous, at the end); back to the grid when none are left.
+    func deleteInViewer() {
+        guard var v = viewer, v.canDelete, operation == nil, let item = v.current else { return }
+        deletePhotos([item.id])
+        v.items.remove(at: v.index)
+        if v.items.isEmpty {
+            closeViewer()
+        } else {
+            v.index = min(v.index, v.items.count - 1)
+            viewer = v
+        }
     }
 
     func closeViewer() {
@@ -54,7 +70,7 @@ extension AppModel {
 
 /// The photo viewer, shown in place of the section: fit or zoom (pinch,
 /// ⌘+/⌘−, double-click), ←/→ to move through, full screen, and hand-off to
-/// Preview or Finder. Esc goes back to the grid.
+/// Preview or Finder, drag out to other apps, Delete (⌫). Esc goes back to the grid.
 struct ViewerView: View {
     @Environment(AppModel.self) private var model
     let state: ViewerState
@@ -86,6 +102,7 @@ struct ViewerView: View {
                                     .onEnded { _ in pinchBase = nil }
                             )
                             .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2.5 }
+                            .fileDrag { [DragFile(path: item.path)] }
                     }
                 }
                 navButtons
@@ -99,6 +116,11 @@ struct ViewerView: View {
         .onKeyPress(.escape) { model.closeViewer(); return .handled }
         .onKeyPress(.leftArrow) { step(-1); return .handled }
         .onKeyPress(.rightArrow) { step(1); return .handled }
+        .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+            guard state.canDelete else { return .ignored }
+            model.deleteInViewer()
+            return .handled
+        }
         .onKeyPress(characters: ["+", "=", "-", "0", "f"], phases: .down) { press in
             switch press.characters {
             case "+", "=": zoomBy(1.25)
@@ -146,6 +168,12 @@ struct ViewerView: View {
                 .help(item?.isVideo == true ? "Open in QuickTime Player" : "Open in Preview")
             Button { if let item { NSWorkspace.shared.activateFileViewerSelecting([item.url]) } } label: { Image(systemName: "folder") }
                 .help("Show in Finder")
+            if state.canDelete {
+                Divider().frame(height: 18)
+                Button { model.deleteInViewer() } label: { Image(systemName: "trash") }
+                    .help("Move to Recently Deleted (⌫)")
+                    .disabled(model.operation != nil)
+            }
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)

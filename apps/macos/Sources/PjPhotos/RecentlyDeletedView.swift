@@ -51,7 +51,7 @@ struct RecentlyDeletedView: View {
         .focusEffectDisabled()
         .onKeyPress(.space) {
             guard let id = selectedIds.first, let item = items.first(where: { $0.id == id }) else { return .ignored }
-            model.openViewer(items, at: item.id)
+            model.openViewer(items, at: item.id, canDelete: false)
             return .handled
         }
         .onKeyPress(.escape) {
@@ -63,11 +63,11 @@ struct RecentlyDeletedView: View {
     private func cell(_ item: MediaItem) -> some View {
         let pixels: Int = cellSize > 170 ? 512 : 320
         return PhotoCell(item: item, selected: selection.ids.contains(item.id), maxPixels: pixels)
-            .onTapGesture(count: 2) { model.openViewer(items, at: item.id) }
+            .onTapGesture(count: 2) { model.openViewer(items, at: item.id, canDelete: false) }
             .onTapGesture { selection.click(item.id, order: order) }
             .contextMenu {
                 let targets = selection.ids.contains(item.id) ? selectedIds : [item.id]
-                Button("Open") { model.openViewer(items, at: item.id) }
+                Button("Open") { model.openViewer(items, at: item.id, canDelete: false) }
                 Button(targets.count > 1 ? "Restore \(targets.count) Items" : "Restore") { restore(targets) }
                     .disabled(model.operation != nil)
             }
