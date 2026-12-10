@@ -16,8 +16,8 @@ GEN="$(mktemp -d)"
 cargo run -q --profile "$PROFILE" -p pj-photos-ffi --bin uniffi-bindgen -- \
   generate --library "$OUT/libpj_photos_ffi.dylib" --language swift --out-dir "$GEN"
 
-# The include folder is generated (not in git), so a fresh checkout lacks it.
-mkdir -p "$MAC/Sources/pj_photos_ffiFFI/include"
+# These folders hold only generated files (not in git), so a fresh checkout lacks them.
+mkdir -p "$MAC/Sources/pj_photos_ffiFFI/include" "$MAC/Sources/PjPhotosCore"
 install -m 644 "$GEN/pj_photos_ffiFFI.h"         "$MAC/Sources/pj_photos_ffiFFI/include/pj_photos_ffiFFI.h"
 install -m 644 "$GEN/pj_photos_ffiFFI.modulemap" "$MAC/Sources/pj_photos_ffiFFI/include/module.modulemap"
 install -m 644 "$GEN/pj_photos_ffi.swift"        "$MAC/Sources/PjPhotosCore/pj_photos_ffi.swift"
