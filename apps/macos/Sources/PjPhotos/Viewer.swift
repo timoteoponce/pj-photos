@@ -111,8 +111,8 @@ struct ViewerView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onAppear { focused = true }
-        .onChange(of: state.index) { zoom = 1 }
+        .onAppear { focused = true; prefetchNeighbours() }
+        .onChange(of: state.index) { zoom = 1; prefetchNeighbours() }
         .onKeyPress(.escape) { model.closeViewer(); return .handled }
         .onKeyPress(.leftArrow) { step(-1); return .handled }
         .onKeyPress(.rightArrow) { step(1); return .handled }
@@ -207,6 +207,13 @@ struct ViewerView: View {
         .disabled(!enabled)
     }
 
+    /// Decode the photos either side ahead of time, so ←/→ shows them at once.
+    private func prefetchNeighbours() {
+        let near = [state.index + 1, state.index - 1, state.index + 2]
+            .filter(state.items.indices.contains).map { state.items[$0] }.filter { !$0.isVideo }
+        ViewerImageCache.shared.prefetch(near.map(\.path))
+    }
+
     private func clamp(_ z: Double) -> Double { min(8, max(1, z)) }
     private func zoomBy(_ f: Double) { withAnimation(.easeOut(duration: 0.15)) { zoom = clamp(zoom * f) } }
 
@@ -236,13 +243,84 @@ struct ViewerView: View {
     }
 }
 
+/// Decoded viewer images. Screen-sized versions are kept for recently seen
+/// and neighbouring photos so moving back and forth is instant; the full
+/// size is decoded only when zooming in. Bounded by decoded bytes.
+@MainActor
+final class ViewerImageCache {
+    static let shared = ViewerImageCache()
+    private let cache = NSCache<NSString, CGImage>()
+    private var inFlight: [String: Task<CGImage?, Never>] = [:]
+
+    init() { cache.totalCostLimit = 768 * 1024 * 1024 }
+
+    /// Long edge for "fit" display: the screen's width in pixels, capped.
+    static var screenPixels: Int {
+        let s = NSScreen.main
+        return min(Int((s?.frame.size.width ?? 1600) * (s?.backingScaleFactor ?? 2)), 3000)
+    }
+
+    /// `maxPixels` nil = full size.
+    func image(_ path: String, maxPixels: Int?, priority: TaskPriority = .userInitiated) async -> CGImage? {
+        let key = "\(path)#\(maxPixels ?? 0)"
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        if let running = inFlight[key] { return await running.value }
+        let task = Task.detached(priority: priority) { Self.decode(path, maxPixels: maxPixels) }
+        inFlight[key] = task
+        let img = await task.value
+        inFlight[key] = nil
+        if let img { cache.setObject(img, forKey: key as NSString, cost: img.bytesPerRow * img.height) }
+        return img
+    }
+
+    func cached(_ path: String, maxPixels: Int?) -> CGImage? {
+        cache.object(forKey: "\(path)#\(maxPixels ?? 0)" as NSString)
+    }
+
+    /// Warm the fit-size image of photos the user is likely to open next.
+    func prefetch(_ paths: [String]) {
+        let px = Self.screenPixels
+        for p in paths where cached(p, maxPixels: px) == nil {
+            Task { _ = await image(p, maxPixels: px, priority: .utility) }
+        }
+    }
+
+    /// Decoded with orientation applied; `maxPixels` nil = full size.
+    nonisolated static func decode(_ path: String, maxPixels: Int?) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL,
+                                                   [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        var limit = maxPixels
+        if limit == nil, let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            let w = p[kCGImagePropertyPixelWidth] as? Int ?? 0
+            let h = p[kCGImagePropertyPixelHeight] as? Int ?? 0
+            limit = max(w, h)
+        }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, limit ?? 3000),
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+}
+
 /// A photo fitted to the space at `zoom` 1, larger (and scrollable) above it.
-/// Shows a screen-sized version first, then the full photo.
+/// Shows a screen-sized version; the full photo is decoded once you zoom in.
 private struct ZoomableImage: View {
     let path: String
     @Binding var zoom: Double
     @State private var image: CGImage?
     @State private var failed = false
+
+    init(path: String, zoom: Binding<Double>) {
+        self.path = path
+        _zoom = zoom
+        // Already decoded (seen before or prefetched): show it on the first frame.
+        _image = State(initialValue: MainActor.assumeIsolated {
+            ViewerImageCache.shared.cached(path, maxPixels: ViewerImageCache.screenPixels)
+        })
+    }
 
     var body: some View {
         GeometryReader { g in
@@ -268,47 +346,40 @@ private struct ZoomableImage: View {
             }
         }
         .task(id: path) {
-            image = nil
-            failed = false
-            let screen = Int((NSScreen.main?.frame.size.width ?? 1600) * (NSScreen.main?.backingScaleFactor ?? 2))
-            if let quick = await Self.load(path, maxPixels: min(screen, 3000)) { image = quick } else { failed = true; return }
-            if let full = await Self.load(path, maxPixels: nil), full.width > (image?.width ?? 0) { image = full }
-        }
-    }
-
-    /// Decoded with orientation applied; `maxPixels` nil = full size.
-    static func load(_ path: String, maxPixels: Int?) async -> CGImage? {
-        await Task.detached(priority: .userInitiated) {
-            guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
-            var limit = maxPixels
-            if limit == nil, let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
-                let w = p[kCGImagePropertyPixelWidth] as? Int ?? 0
-                let h = p[kCGImagePropertyPixelHeight] as? Int ?? 0
-                limit = max(w, h)
+            guard image == nil else { return }
+            if let quick = await ViewerImageCache.shared.image(path, maxPixels: ViewerImageCache.screenPixels) {
+                image = quick
+            } else {
+                failed = true
             }
-            let opts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: max(1, limit ?? 3000),
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-            ]
-            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-        }.value
+        }
+        .task(id: zoom > 1) {
+            guard zoom > 1, let current = image else { return }
+            if let full = await ViewerImageCache.shared.image(path, maxPixels: nil), full.width > current.width { image = full }
+        }
     }
 }
 
-private struct VideoView: View {
+/// AppKit's player view (the one QuickTime uses). SwiftUI's `VideoPlayer`
+/// aborts in `_AVKit_SwiftUI` metadata setup in this SwiftPM-built app.
+private struct VideoView: NSViewRepresentable {
     let url: URL
-    @State private var player: AVPlayer?
 
-    var body: some View {
-        VideoPlayer(player: player)
-            .onAppear {
-                let p = AVPlayer(url: url)
-                player = p
-                p.play()
-            }
-            .onDisappear { player?.pause() }
+    func makeNSView(context: Context) -> AVPlayerView {
+        let v = AVPlayerView()
+        v.controlsStyle = .floating
+        v.showsFullScreenToggleButton = false
+        let p = AVPlayer(url: url)
+        v.player = p
+        p.play()
+        return v
+    }
+
+    func updateNSView(_ v: AVPlayerView, context: Context) {}
+
+    static func dismantleNSView(_ v: AVPlayerView, coordinator: ()) {
+        v.player?.pause()
+        v.player = nil
     }
 }
 
